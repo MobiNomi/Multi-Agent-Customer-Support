@@ -153,10 +153,16 @@ def test_chat_page_is_served(client):
 
 def test_demo_accounts(anon):
     data = anon.get("/api/v1/demo/accounts").json()
+    acme = {"business_slug": "acmecloud", "business_name": "AcmeCloud"}
+    store = {"business_slug": "neel-threads", "business_name": "Neel Threads"}
     assert {"name": "Ali Khan", "email": "ali@example.com", "plan": "Pro", "password": "demo1234",
-            "role": "customer"} in data
+            "role": "customer", **acme} in data
     assert {"name": "Hina Raza", "email": "staff@acmecloud.example", "plan": "Staff", "password": "demo1234",
-            "role": "staff"} in data
+            "role": "owner", **acme} in data
+    assert {"name": "Fatima Noor", "email": "fatima@example.com", "plan": "Customer", "password": "demo1234",
+            "role": "customer", **store} in data
+    assert {"name": "Usman Tariq", "email": "owner@neelthreads.example", "plan": "Staff", "password": "demo1234",
+            "role": "owner", **store} in data
 
 
 def test_demo_accounts_disabled(anon, monkeypatch):

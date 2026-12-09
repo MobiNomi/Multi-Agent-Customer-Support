@@ -3,32 +3,34 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AcmeCloud Support console</title>
+  <title>Support console</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231B2A3A'/%3E%3Crect x='7' y='8' width='4.5' height='16' rx='1.5' fill='white'/%3E%3Crect x='13.75' y='8' width='4.5' height='11' rx='1.5' fill='white'/%3E%3Crect x='20.5' y='8' width='4.5' height='7' rx='1.5' fill='white'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=1.8.0">
+  <link rel="stylesheet" href="/static/styles.css?v=2.0.0">
 </head>
 <body class="staff-page is-loading">
   <header class="topbar">
-    <a class="brand brand-staff" href="/staff" aria-label="AcmeCloud Support console home">
+    <a class="brand brand-staff" href="/staff" aria-label="Support console home">
       <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
         <rect width="32" height="32" rx="7" fill="currentColor"/>
         <rect x="7" y="8" width="4.5" height="16" rx="1.5" fill="#fff"/>
         <rect x="13.75" y="8" width="4.5" height="11" rx="1.5" fill="#fff"/>
         <rect x="20.5" y="8" width="4.5" height="7" rx="1.5" fill="#fff"/>
       </svg>
-      <span class="brand-name">AcmeCloud</span>
-      <span class="brand-sub">Support console</span>
+      <span class="brand-name" id="brand-name">Support</span>
+      <span class="brand-sub">Console</span>
     </a>
     <div class="topbar-actions" id="console-actions" hidden>
       <p class="signed-in"><span class="signed-in-label">Signed in as</span> <strong id="staff-name"></strong></p>
+      <a id="setup-link" class="btn-quiet" href="/setup" hidden>Setup</a>
       <button id="sign-out" class="btn-quiet" type="button">Sign out</button>
     </div>
   </header>
 
   <main id="login-view" class="login" hidden>
     <div class="login-inner">
-      <h1 class="login-title">Staff sign-in</h1>
-      <p class="login-text">For the AcmeCloud support team. Customers sign in on the <a href="/">help page</a>.</p>
+      <h1 class="login-title">Team sign-in</h1>
+      <p class="login-text">For support agents and business owners. Customers sign in on their business's help page.
+        New business? <a href="/setup">Set one up</a>.</p>
       <p id="login-notice" class="login-notice" role="status" hidden></p>
       <form id="login-form" class="login-form" novalidate>
         <label for="email">Work email</label>
@@ -41,7 +43,7 @@
         <button id="login-submit" class="btn-primary" type="submit">Sign in</button>
       </form>
       <section id="demo-accounts" class="demo-accounts" aria-labelledby="demo-title" hidden>
-        <h2 id="demo-title">Demo staff account</h2>
+        <h2 id="demo-title">Demo team accounts</h2>
         <p class="demo-text">Password <code id="demo-password"></code>.</p>
         <div id="demo-list" class="demo-list"></div>
       </section>
@@ -68,6 +70,6 @@
     <section id="detail" class="detail" aria-live="polite" aria-label="Selected item"></section>
   </main>
 
-  <script src="/static/staff.js?v=1.8.0" defer></script>
+  <script src="/static/staff.js?v=2.0.0" defer></script>
 </body>
 </html>

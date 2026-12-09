@@ -1,0 +1,730 @@
+/* Setup panel: a business owner describes the business, manages help documents and the team.
+   Talks to /api/v1/setup/* with the staff console's session (owners only). */
+(() => {
+  "use strict";
+
+  const API = window.ACME_API_BASE || "";
+  const MAX_UPLOAD_BYTES = 150 * 1024;
+  const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const $ = (id) => document.getElementById(id);
+  const els = {
+    loginView: $("login-view"), setupView: $("setup-view"), actions: $("setup-actions"), main: $("setup-main"),
+    brandName: $("brand-name"), ownerName: $("owner-name"), openChat: $("open-chat"), signOut: $("sign-out"),
+    signinPanel: $("signin-panel"), signupPanel: $("signup-panel"), loginForm: $("login-form"), email: $("email"),
+    password: $("password"), loginError: $("login-error"), loginNotice: $("login-notice"), loginSubmit: $("login-submit"),
+    toSignupLine: $("to-signup-line"), toSignup: $("to-signup"), toSignin: $("to-signin"),
+    demoAccounts: $("demo-accounts"), demoList: $("demo-list"), demoPassword: $("demo-password"),
+    signupForm: $("signup-form"), signupError: $("signup-error"), signupSubmit: $("signup-submit"),
+    suBusiness: $("su-business"), suSlug: $("su-slug"), suAbout: $("su-about"), suCurrency: $("su-currency"),
+    suName: $("su-name"), suEmail: $("su-email"), suPassword: $("su-password"), slugPrefix: $("slug-prefix"),
+    navLinks: [...document.querySelectorAll(".setup-nav a")], navDocs: $("nav-docs"), navTeam: $("nav-team"),
+  };
+  const state = { me: null, overview: null, docs: null, team: null, section: "overview", slugEdited: false,
+                  demoLoaded: false, editing: null };
+  const CURRENCIES = ["USD", "PKR", "EUR", "GBP", "AED", "SAR", "INR"];
+  const TONE_LABELS = { friendly: "Friendly", formal: "Formal", brief: "Brief" };
+
+  // ---------- helpers ----------
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function button(text, className, onClick, type = "button") {
+    const b = el("button", className, text);
+    b.type = type;
+    if (onClick) b.addEventListener("click", onClick);
+    return b;
+  }
+
+  const timeFmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
+  function ago(iso) {
+    if (!iso) return "never";
+    const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+    if (mins < 1) return "just now";
+    if (mins < 60) return `${mins} min ago`;
+    const hours = Math.round(mins / 60);
+    if (hours < 24) return `${hours} h ago`;
+    const days = Math.round(hours / 24);
+    return days < 30 ? `${days} day${days === 1 ? "" : "s"} ago` : timeFmt.format(new Date(iso));
+  }
+
+  const chatUrl = () => `${window.location.origin}${state.overview.business.chat_path}`;
+
+  function slugify(text) {
+    return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+  }
+
+  function randomPassword() {
+    const chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const bytes = new Uint32Array(14);
+    crypto.getRandomValues(bytes);
+    return [...bytes].map((n) => chars[n % chars.length]).join("");
+  }
+
+  class SignedOut extends Error {}
+
+  async function api(path, { method = "GET", body } = {}) {
+    const res = await fetch(`${API}${path}`, {
+      method,
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (res.status === 401) { showLogin("Your session has ended. Sign in again to continue."); throw new SignedOut(); }
+    let data = null;
+    try { data = await res.json(); } catch { /* empty */ }
+    const detail = data && typeof data.detail === "string" ? data.detail
+      : (data && Array.isArray(data.detail) ? "Check the form: something is too long or missing." : null);
+    return { ok: res.ok, status: res.status, data, detail };
+  }
+
+  function notice(container, text, tone = "done") {
+    container.querySelectorAll(".setup-notice").forEach((n) => n.remove());
+    const n = el("p", `setup-notice tone-${tone}`, text);
+    n.setAttribute("role", tone === "stop" ? "alert" : "status");
+    container.prepend(n);
+    if (tone === "done") setTimeout(() => n.remove(), 6000);
+    return n;
+  }
+
+  function sectionHead(title, text) {
+    const head = el("header", "setup-head");
+    head.append(el("h1", "setup-title", title));
+    if (text) head.append(el("p", "setup-lead", text));
+    return head;
+  }
+
+  function field(labelText, input, hint) {
+    const wrap = el("div", "setup-field");
+    const label = el("label", null, labelText);
+    label.htmlFor = input.id;
+    wrap.append(label, input);
+    if (hint) {
+      const h = el("p", "field-hint", hint);
+      h.id = `${input.id}-hint`;
+      input.setAttribute("aria-describedby", h.id);
+      wrap.append(h);
+    }
+    return wrap;
+  }
+
+  function input(id, value = "", { type = "text", max, placeholder } = {}) {
+    const i = el("input", "field");
+    i.id = id; i.type = type; i.value = value || "";
+    if (max) i.maxLength = max;
+    if (placeholder) i.placeholder = placeholder;
+    return i;
+  }
+
+  function textarea(id, value = "", rows = 3, max) {
+    const t = el("textarea", "field");
+    t.id = id; t.rows = rows; t.value = value || "";
+    if (max) t.maxLength = max;
+    return t;
+  }
+
+  function select(id, options, value) {
+    const s = el("select", "field");
+    s.id = id;
+    for (const [v, text] of options) {
+      const o = el("option", null, text);
+      o.value = v;
+      if (v === value) o.selected = true;
+      s.append(o);
+    }
+    return s;
+  }
+
+  // ---------- signing in ----------
+
+  function showLogin(note) {
+    state.me = null;
+    els.setupView.hidden = true;
+    els.actions.hidden = true;
+    els.loginView.hidden = false;
+    document.body.classList.remove("is-loading");
+    els.loginNotice.hidden = !note;
+    els.loginNotice.textContent = note || "";
+    els.password.value = "";
+    showSignin();
+    loadDemo();
+    loadOptions();
+  }
+
+  function showSignin() {
+    els.signupPanel.hidden = true;
+    els.signinPanel.hidden = false;
+    (els.email.value ? els.password : els.email).focus();
+  }
+
+  function showSignup() {
+    els.signinPanel.hidden = true;
+    els.signupPanel.hidden = false;
+    els.signupError.hidden = true;
+    els.suBusiness.focus();
+  }
+
+  function notOwner(me) {
+    els.loginView.hidden = false;
+    document.body.classList.remove("is-loading");
+    els.signupPanel.hidden = true;
+    els.signinPanel.replaceChildren(
+      el("h1", "login-title", "Only owners can change the setup"),
+      el("p", "login-text", `You're signed in as ${me.name}, a support agent at ${me.business_name}. Ask your owner `
+        + "to give you the owner role, or go back to your work."));
+    const back = el("a", "btn-primary btn-link", "Open the support console");
+    back.href = "/staff";
+    els.signinPanel.append(back);
+  }
+
+  async function signIn(email, password) {
+    els.loginError.hidden = true;
+    els.loginNotice.hidden = true;
+    els.loginSubmit.disabled = true;
+    els.loginSubmit.textContent = "Signing in";
+    try {
+      const res = await fetch(`${API}/api/v1/staff/login`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }),
+      });
+      let data = null;
+      try { data = await res.json(); } catch { /* ignore */ }
+      if (res.ok) { start(data.staff); return; }
+      els.loginError.textContent = (data && data.detail) || "Sign-in failed on the server. Try again in a moment.";
+      els.loginError.hidden = false;
+      els.password.select();
+    } catch {
+      els.loginError.textContent = "Can't reach the server. Check that it's running, then try again.";
+      els.loginError.hidden = false;
+    } finally {
+      els.loginSubmit.disabled = false;
+      els.loginSubmit.textContent = "Sign in";
+    }
+  }
+
+  async function loadDemo() {
+    if (state.demoLoaded) return;
+    state.demoLoaded = true;
+    try {
+      const res = await fetch(`${API}/api/v1/demo/accounts`);
+      if (!res.ok) return;
+      const owners = (await res.json()).filter((a) => a.role === "owner");
+      if (!owners.length) return;
+      els.demoPassword.textContent = owners[0].password;
+      for (const a of owners) {
+        const b = el("button", "demo-account");
+        b.type = "button";
+        b.append(el("span", "demo-account-name", `Sign in as ${a.name}`),
+                 el("span", "demo-account-meta", `Owner of ${a.business_name}, ${a.email}`));
+        b.addEventListener("click", () => { els.email.value = a.email; els.password.value = a.password; signIn(a.email, a.password); });
+        els.demoList.append(b);
+      }
+      els.demoAccounts.hidden = false;
+    } catch { /* optional */ }
+  }
+
+  async function loadOptions() {
+    try {
+      const res = await fetch(`${API}/api/v1/auth/options`);
+      if (res.ok) els.toSignupLine.hidden = !(await res.json()).business_signup_enabled;
+    } catch { /* link stays hidden */ }
+  }
+
+  async function createBusiness() {
+    els.signupError.hidden = true;
+    const body = {
+      business_name: els.suBusiness.value.trim(), slug: els.suSlug.value.trim() || null,
+      about: els.suAbout.value.trim(), currency: els.suCurrency.value,
+      owner_name: els.suName.value.trim(), email: els.suEmail.value.trim(), password: els.suPassword.value,
+    };
+    const problems = [];
+    if (!body.business_name) problems.push("Enter the business name.");
+    if (!body.owner_name) problems.push("Enter your name.");
+    if (!EMAIL_RE.test(body.email)) problems.push("Enter an email address like name@example.com.");
+    if (body.password.length < 8) problems.push("Use a password of at least 8 characters.");
+    if (problems.length) { els.signupError.textContent = problems.join(" "); els.signupError.hidden = false; return; }
+    els.signupSubmit.disabled = true;
+    els.signupSubmit.textContent = "Creating";
+    try {
+      const res = await fetch(`${API}/api/v1/setup/signup`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      let data = null;
+      try { data = await res.json(); } catch { /* ignore */ }
+      if (res.status === 201) { els.signupForm.reset(); start(data.staff, "Your business is ready. Start with the checklist below."); return; }
+      els.signupError.textContent = (data && typeof data.detail === "string" && data.detail)
+        || "The business couldn't be created. Check the form and try again.";
+      els.signupError.hidden = false;
+    } catch {
+      els.signupError.textContent = "Can't reach the server. Check that it's running, then try again.";
+      els.signupError.hidden = false;
+    } finally {
+      els.signupSubmit.disabled = false;
+      els.signupSubmit.textContent = "Create business";
+    }
+  }
+
+  async function signOut() {
+    try { await fetch(`${API}/api/v1/staff/logout`, { method: "POST" }); } catch { /* sign out locally */ }
+    showLogin("You're signed out.");
+  }
+
+  // ---------- signed in ----------
+
+  async function start(me, welcome) {
+    if (me.role !== "owner") { notOwner(me); return; }
+    state.me = me;
+    els.ownerName.textContent = me.name;
+    els.loginView.hidden = true;
+    els.setupView.hidden = false;
+    els.actions.hidden = false;
+    document.body.classList.remove("is-loading");
+    await refreshOverview();
+    go(sectionFromHash(), welcome);
+  }
+
+  async function refreshOverview() {
+    const { ok, data } = await api("/api/v1/setup/business");
+    if (!ok) return;
+    state.overview = data;
+    const b = data.business;
+    els.brandName.textContent = b.name;
+    document.title = `${b.name} setup`;
+    els.openChat.href = b.chat_path;
+    setCount(els.navDocs, data.progress.documents);
+    setCount(els.navTeam, data.progress.team_members);
+  }
+
+  function setCount(node, n) {
+    node.textContent = n;
+    node.classList.toggle("is-zero", !n);
+  }
+
+  function sectionFromHash() {
+    const h = window.location.hash.replace("#", "");
+    return ["overview", "profile", "knowledge", "team"].includes(h) ? h : "overview";
+  }
+
+  function go(section, message) {
+    state.section = section;
+    state.editing = null;
+    for (const a of els.navLinks) a.setAttribute("aria-current", a.dataset.section === section ? "page" : "false");
+    els.main.replaceChildren();
+    const render = { overview: renderOverview, profile: renderProfile, knowledge: renderKnowledge, team: renderTeam }[section];
+    Promise.resolve(render()).then(() => {
+      if (message) notice(els.main, message);
+      els.main.scrollTop = 0;
+    }).catch((err) => { if (!(err instanceof SignedOut)) notice(els.main, "Couldn't load this section. Try again.", "stop"); });
+  }
+
+  // ---------- overview ----------
+
+  function renderOverview() {
+    const { business: b, progress: p } = state.overview;
+    const frag = document.createDocumentFragment();
+    frag.append(sectionHead(`Set up ${b.name}`,
+      "Four steps and your customers can get answers any time, from your own policies, with your team approving anything that moves money."));
+
+    const steps = [
+      [p.profile_done, "Describe your business", p.profile_done
+        ? `${b.bot_name} knows what you sell and greets customers your way.`
+        : "Say what you sell and how the assistant should greet customers. It uses this to stay on topic.", "profile", p.profile_done ? "Edit profile" : "Describe it"],
+      [p.documents > 0, "Add your help documents", p.documents
+        ? `${p.documents} document${p.documents === 1 ? "" : "s"}. The assistant answers only from these, and says so when they don't cover a question.`
+        : "Delivery, returns, payments, sizes, FAQs. Paste them or upload .md and .txt files.", "knowledge", p.documents ? "Manage documents" : "Add documents"],
+      [p.team_members > 1, "Invite your team", p.team_members > 1
+        ? `${p.team_members} people can approve refunds and answer tickets in the console.`
+        : "Add the people who will approve refunds and answer tickets. You can do it all yourself too.", "team", "Manage team"],
+    ];
+    const list = el("ol", "checklist");
+    for (const [done, title, text, section, label] of steps) {
+      const li = el("li", `check-item${done ? " is-done" : ""}`);
+      const mark = el("span", "check-mark");
+      mark.setAttribute("aria-hidden", "true");
+      const body = el("div", "check-body");
+      body.append(el("h2", null, title), el("p", null, text));
+      const link = el("a", "btn-quiet", label);
+      link.href = `#${section}`;
+      li.append(mark, body, link);
+      li.setAttribute("aria-label", `${title}: ${done ? "done" : "to do"}`);
+      list.append(li);
+    }
+    const share = el("li", "check-item check-share");
+    const mark = el("span", "check-mark");
+    mark.setAttribute("aria-hidden", "true");
+    const body = el("div", "check-body");
+    body.append(el("h2", null, "Share your help page"),
+      el("p", null, "Put this link on your website, Instagram bio or WhatsApp business profile."));
+    const row = el("div", "share-row");
+    const url = el("code", "share-url", chatUrl());
+    const copy = button("Copy link", "btn-quiet", async () => {
+      try { await navigator.clipboard.writeText(chatUrl()); copy.textContent = "Copied"; }
+      catch { copy.textContent = "Select and copy"; }
+      setTimeout(() => { copy.textContent = "Copy link"; }, 2000);
+    });
+    const open = el("a", "btn-quiet", "Open");
+    open.href = b.chat_path; open.target = "_blank"; open.rel = "noopener";
+    row.append(url, copy, open);
+    body.append(row);
+    share.append(mark, body);
+    list.append(share);
+    frag.append(list);
+
+    const stats = el("p", "setup-foot",
+      `${p.customers} customer account${p.customers === 1 ? "" : "s"} so far. Refund requests and tickets arrive in the `);
+    const consoleLink = el("a", null, "support console");
+    consoleLink.href = "/staff";
+    stats.append(consoleLink, ".");
+    frag.append(stats);
+    els.main.append(frag);
+  }
+
+  // ---------- business profile ----------
+
+  function renderProfile() {
+    const b = state.overview.business;
+    const form = el("form", "setup-form");
+    form.noValidate = true;
+    const name = input("bp-name", b.name, { max: 80 });
+    const bot = input("bp-bot", b.bot_name, { max: 40 });
+    const about = textarea("bp-about", b.about, 3, 600);
+    about.placeholder = "Online clothing store in Lahore: lawn suits, kurtas and dupattas, cash on delivery across Pakistan.";
+    const greeting = textarea("bp-greeting", b.greeting, 2, 300);
+    greeting.placeholder = `Hi! I'm ${b.bot_name}. Ask me about your order, delivery or returns.`;
+    const email = input("bp-email", b.support_email || "", { type: "email", max: 254, placeholder: "help@yourshop.com" });
+    const currency = select("bp-currency", CURRENCIES.map((c) => [c, c]), b.currency);
+
+    const tones = el("fieldset", "tone-group");
+    tones.append(el("legend", null, "How should it talk?"));
+    for (const [key, desc] of Object.entries(state.overview.tones)) {
+      const label = el("label", "tone-option");
+      const radio = el("input");
+      radio.type = "radio"; radio.name = "tone"; radio.value = key; radio.checked = key === b.tone;
+      const text = el("span", "tone-text");
+      text.append(el("strong", null, TONE_LABELS[key] || key), el("span", null, desc));
+      label.append(radio, text);
+      tones.append(label);
+    }
+
+    const save = button("Save profile", "btn-primary", null, "submit");
+    const link = el("p", "field-hint", `Help page link: ${b.chat_path} (fixed when the business was created).`);
+    form.append(
+      field("Business name", name),
+      field("Assistant's name", bot, "What customers see it called."),
+      field("What you sell", about, "One or two sentences. The assistant uses this to tell your questions from unrelated ones."),
+      tones,
+      field("Greeting", greeting, "The first thing customers read on your help page."),
+      field("Support email", email, "Optional. The assistant can mention it."),
+      field("Currency", currency, "Used for amounts in refunds and orders."),
+      link, save);
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      save.disabled = true;
+      const tone = form.querySelector("input[name=tone]:checked");
+      const { ok, data, detail } = await api("/api/v1/setup/business", { method: "PUT", body: {
+        name: name.value, bot_name: bot.value, about: about.value, greeting: greeting.value,
+        support_email: email.value, currency: currency.value, tone: tone ? tone.value : undefined } }).finally(() => { save.disabled = false; });
+      if (!ok) { notice(form, detail || "Couldn't save. Try again.", "stop"); return; }
+      state.overview = data;
+      els.brandName.textContent = data.business.name;
+      notice(form, "Saved. The assistant uses this from the next customer message.");
+    });
+    els.main.append(sectionHead("Business profile", "Who the assistant works for and how it talks."), form);
+    name.focus();
+  }
+
+  // ---------- help documents ----------
+
+  async function loadDocs() {
+    const { ok, data } = await api("/api/v1/setup/knowledge");
+    if (ok) { state.docs = data; setCount(els.navDocs, data.documents.length); }
+    return ok;
+  }
+
+  async function renderKnowledge() {
+    await loadDocs();
+    const wrap = el("div", "docs");
+    wrap.append(sectionHead("Help documents",
+      "The assistant answers only from these. When they don't cover a question, it says so and offers a person, so keep prices and policies current."));
+
+    const tools = el("div", "docs-tools");
+    const add = button("Add document", "btn-primary btn-inline", () => openEditor(null));
+    const fileInput = el("input");
+    fileInput.type = "file"; fileInput.accept = ".md,.txt,text/plain,text/markdown"; fileInput.multiple = true;
+    fileInput.className = "sr-only"; fileInput.id = "doc-files";
+    const upload = el("label", "btn-quiet", "Upload .md or .txt files");
+    upload.htmlFor = "doc-files";
+    upload.tabIndex = 0;
+    upload.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } });
+    fileInput.addEventListener("change", () => uploadFiles([...fileInput.files], wrap).finally(() => { fileInput.value = ""; }));
+    tools.append(add, upload, fileInput);
+    wrap.append(tools);
+
+    wrap.append(searchTester());
+    wrap.append(docTable());
+    els.main.append(wrap);
+  }
+
+  function docTable() {
+    const docs = state.docs.documents;
+    if (!docs.length) {
+      const empty = el("div", "docs-empty");
+      empty.append(el("h2", null, "No documents yet"),
+        el("p", null, "Start with the questions customers ask most: delivery times and charges, returns and exchanges, payment methods, and how to reach a person."));
+      return empty;
+    }
+    const table = el("table", "docs-table");
+    const head = el("thead");
+    const hr = el("tr");
+    for (const h of ["Document", "Category", "Words", "Last updated"]) hr.append(el("th", null, h));
+    head.append(hr);
+    const body = el("tbody");
+    for (const d of docs) {
+      const tr = el("tr");
+      const title = el("td");
+      const open = button(d.title, "link-button doc-open", () => openEditor(d.doc_id));
+      title.append(open);
+      if (d.stale) title.append(" ", el("span", "pill tone-wait", "Check: over 90 days old"));
+      const updated = el("td", "doc-updated", `${ago(d.updated_at)}${d.updated_by ? ` by ${d.updated_by}` : ""}`);
+      tr.append(title, el("td", null, d.category), el("td", "num", d.words.toLocaleString()), updated);
+      body.append(tr);
+    }
+    table.append(head, body);
+    return table;
+  }
+
+  function searchTester() {
+    const box = el("form", "search-test");
+    box.noValidate = true;
+    box.append(el("h2", null, "Test a question"),
+      el("p", "field-hint", "Type a question the way a customer would. You'll see which parts of your documents the assistant would read (no AI call, no cost)."));
+    const row = el("div", "search-row");
+    const q = input("search-q", "", { max: 300, placeholder: "How long does delivery take to Multan?" });
+    q.setAttribute("aria-label", "Customer question");
+    const go = button("Search", "btn-quiet", null, "submit");
+    row.append(q, go);
+    const out = el("div", "search-results");
+    out.setAttribute("aria-live", "polite");
+    box.append(row, out);
+    box.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!q.value.trim()) { q.focus(); return; }
+      go.disabled = true;
+      const { ok, data, detail } = await api("/api/v1/setup/knowledge/search", { method: "POST", body: { query: q.value.trim() } })
+        .finally(() => { go.disabled = false; });
+      out.replaceChildren();
+      if (!ok) { out.append(el("p", "form-error", detail || "Search failed.")); return; }
+      out.append(el("p", data.results.length ? "muted" : "search-miss", data.note));
+      for (const r of data.results) {
+        const hit = el("div", "search-hit");
+        hit.append(el("p", "search-source", r.source.split(" > ").join(" › ")), el("p", "search-text", r.text));
+        out.append(hit);
+      }
+    });
+    return box;
+  }
+
+  async function uploadFiles(files, container) {
+    if (!files.length) return;
+    let done = 0;
+    const problems = [];
+    for (const file of files) {
+      if (!/\.(md|txt)$/i.test(file.name)) { problems.push(`${file.name}: only .md and .txt files`); continue; }
+      if (file.size > MAX_UPLOAD_BYTES) { problems.push(`${file.name}: too big (max 150 KB); split it`); continue; }
+      const text = await file.text();
+      const { ok, detail } = await api("/api/v1/setup/knowledge", { method: "POST", body: { title: "", body: text, source: file.name } });
+      if (ok) done += 1; else problems.push(`${file.name}: ${detail || "couldn't be added"}`);
+    }
+    await refreshOverview();
+    go("knowledge");
+    setTimeout(() => {
+      if (done) notice(els.main, `Added ${done} document${done === 1 ? "" : "s"}. The assistant can use ${done === 1 ? "it" : "them"} straight away.`);
+      if (problems.length) notice(els.main, problems.join(". ") + ".", "stop");
+    }, 50);
+  }
+
+  async function openEditor(docId) {
+    let doc = { title: "", category: "general", body: "" };
+    if (docId) {
+      const { ok, data } = await api(`/api/v1/setup/knowledge/${encodeURIComponent(docId)}`);
+      if (!ok) { notice(els.main, "That document no longer exists.", "stop"); return; }
+      doc = data;
+    }
+    state.editing = docId;
+    els.main.replaceChildren();
+    const form = el("form", "setup-form doc-editor");
+    form.noValidate = true;
+    const title = input("doc-title", doc.title, { max: 120, placeholder: "Returns and exchanges" });
+    const category = input("doc-category", doc.category, { max: 30 });
+    const list = el("datalist");
+    list.id = "doc-categories";
+    for (const c of (state.docs && state.docs.categories) || []) { const o = el("option"); o.value = c; list.append(o); }
+    category.setAttribute("list", list.id);
+    const body = textarea("doc-body", doc.body, 18);
+    body.classList.add("doc-body");
+    body.placeholder = "# Returns and exchanges\n\n## Return window\nYou can return an item within 7 days of delivery...";
+    const counter = el("p", "field-hint");
+    const count = () => { counter.textContent = `${body.value.trim() ? body.value.trim().split(/\s+/).length : 0} words. Use "## Heading" lines to split topics: the assistant cites them.`; };
+    body.addEventListener("input", count);
+    count();
+
+    const save = button(docId ? "Save changes" : "Add document", "btn-primary btn-inline", null, "submit");
+    const cancel = button("Cancel", "btn-quiet", () => go("knowledge"));
+    const buttons = el("div", "editor-buttons");
+    buttons.append(save, cancel);
+    if (docId) {
+      const del = button("Delete", "btn-quiet btn-danger", async () => {
+        if (del.dataset.armed !== "1") { del.dataset.armed = "1"; del.textContent = "Press again to delete"; return; }
+        const { ok, detail } = await api(`/api/v1/setup/knowledge/${encodeURIComponent(docId)}`, { method: "DELETE" });
+        if (!ok) { notice(form, detail || "Couldn't delete.", "stop"); return; }
+        await refreshOverview();
+        go("knowledge", `Deleted "${doc.title}". The assistant no longer uses it.`);
+      });
+      buttons.append(del);
+    }
+    const meta = docId ? el("p", "field-hint", `From ${doc.source === "editor" ? "the editor" : doc.source}. Last updated ${ago(doc.updated_at)}${doc.updated_by ? ` by ${doc.updated_by}` : ""}.`) : null;
+    form.append(field("Title", title), field("Category", category, "Pick one or type your own."), list,
+                field("Text", body), counter);
+    if (meta) form.append(meta);
+    form.append(buttons);
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!body.value.trim()) { notice(form, "The document is empty.", "stop"); body.focus(); return; }
+      save.disabled = true;
+      const payload = { title: title.value, category: category.value, body: body.value };
+      const { ok, detail } = await api(docId ? `/api/v1/setup/knowledge/${encodeURIComponent(docId)}` : "/api/v1/setup/knowledge",
+        { method: docId ? "PUT" : "POST", body: payload }).finally(() => { save.disabled = false; });
+      if (!ok) { notice(form, detail || "Couldn't save. Try again.", "stop"); return; }
+      await refreshOverview();
+      go("knowledge", docId ? "Saved. The assistant uses the new version from the next message." : "Added. The assistant can use it straight away.");
+    });
+    els.main.append(sectionHead(docId ? "Edit document" : "New document",
+      "Write it the way you'd explain it to a new team member. Short sections with headings work best."), form);
+    (docId ? body : title).focus();
+  }
+
+  // ---------- team ----------
+
+  async function renderTeam() {
+    const { ok, data } = await api("/api/v1/setup/team");
+    if (!ok) throw new Error("team");
+    state.team = data;
+    setCount(els.navTeam, data.filter((m) => m.active).length);
+    const wrap = el("div", "team");
+    wrap.append(sectionHead("Team",
+      "Support agents approve refunds and answer tickets in the console. Owners can also change this setup."));
+
+    const table = el("table", "docs-table team-table");
+    const head = el("thead");
+    const hr = el("tr");
+    for (const h of ["Name", "Role", "Last sign-in", ""]) hr.append(el("th", null, h));
+    head.append(hr);
+    const body = el("tbody");
+    for (const m of data) {
+      const tr = el("tr", m.active ? "" : "is-removed");
+      const who = el("td");
+      who.append(el("strong", null, m.name), m.is_you ? el("span", "you-tag", " (you)") : "", el("span", "member-email", m.email));
+      const role = el("td");
+      if (m.is_you || !m.active) {
+        role.append(el("span", null, m.role_label));
+      } else {
+        const s = select(`role-${m.id}`, [["staff", "Support agent"], ["owner", "Owner"]], m.role);
+        s.setAttribute("aria-label", `Role for ${m.name}`);
+        s.addEventListener("change", async () => {
+          const { ok: done, detail } = await api(`/api/v1/setup/team/${m.id}/role`, { method: "POST", body: { role: s.value } });
+          if (!done) { s.value = m.role; notice(wrap, detail || "Couldn't change the role.", "stop"); return; }
+          m.role = s.value;
+          notice(wrap, `${m.name} is now ${s.value === "owner" ? "an owner" : "a support agent"}. They'll sign in again to get it.`);
+        });
+        role.append(s);
+      }
+      const last = el("td", "doc-updated", m.active ? ago(m.last_sign_in) : "Access removed");
+      const act = el("td", "row-actions");
+      if (!m.is_you) {
+        const toggle = button(m.active ? "Remove access" : "Restore access", m.active ? "btn-quiet btn-danger" : "btn-quiet", async () => {
+          const { ok: done, detail } = await api(`/api/v1/setup/team/${m.id}/${m.active ? "disable" : "enable"}`, { method: "POST" });
+          if (!done) { notice(wrap, detail || "Couldn't change access.", "stop"); return; }
+          await refreshOverview();
+          go("team", m.active ? `${m.name} can no longer sign in, and was signed out everywhere.` : `${m.name} can sign in again.`);
+        });
+        act.append(toggle);
+      }
+      tr.append(who, role, last, act);
+      body.append(tr);
+    }
+    table.append(head, body);
+    wrap.append(table, addMemberForm(wrap));
+    els.main.append(wrap);
+  }
+
+  function addMemberForm(wrap) {
+    const form = el("form", "setup-form add-member");
+    form.noValidate = true;
+    form.append(el("h2", null, "Add a team member"));
+    const name = input("tm-name", "", { max: 100 });
+    const email = input("tm-email", "", { type: "email", max: 254 });
+    const password = input("tm-password", randomPassword(), { max: 100 });
+    password.setAttribute("autocomplete", "off");
+    password.spellcheck = false;
+    const role = select("tm-role", [["staff", "Support agent"], ["owner", "Owner"]], "staff");
+    const regen = button("New password", "btn-quiet", () => { password.value = randomPassword(); });
+    const pwRow = el("div", "search-row");
+    pwRow.id = "tm-password-row";
+    pwRow.append(password, regen);
+    const pwField = field("Temporary password", pwRow, "Give it to them with their email. They sign in at /staff.");
+    pwField.querySelector("label").htmlFor = "tm-password";
+    pwRow.removeAttribute("aria-describedby");
+    password.setAttribute("aria-describedby", "tm-password-row-hint");
+    const grid = el("div", "form-grid");
+    grid.append(field("Name", name), field("Work email", email), pwField, field("Role", role));
+    const add = button("Add to team", "btn-primary btn-inline", null, "submit");
+    form.append(grid, add);
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!name.value.trim() || !EMAIL_RE.test(email.value.trim())) { notice(form, "Enter a name and an email address.", "stop"); return; }
+      add.disabled = true;
+      const pw = password.value;
+      const { ok, data, detail } = await api("/api/v1/setup/team", { method: "POST", body: {
+        name: name.value.trim(), email: email.value.trim(), password: pw, role: role.value } }).finally(() => { add.disabled = false; });
+      if (!ok) { notice(form, detail || "Couldn't add them.", "stop"); return; }
+      await refreshOverview();
+      go("team");
+      setTimeout(() => {
+        const n = notice(els.main, "", "done");
+        n.textContent = `Added ${data.name}. Send them: sign in at ${window.location.origin}/staff with ${data.email} and the password `;
+        n.append(el("code", null, pw), ". This is the only time it's shown.");
+      }, 50);
+    });
+    return form;
+  }
+
+  // ---------- events ----------
+
+  els.loginForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const email = els.email.value.trim();
+    if (!EMAIL_RE.test(email) || !els.password.value) {
+      els.loginError.textContent = "Enter your email address and password.";
+      els.loginError.hidden = false;
+      return;
+    }
+    signIn(email, els.password.value);
+  });
+  els.toSignup.addEventListener("click", showSignup);
+  els.toSignin.addEventListener("click", showSignin);
+  els.signOut.addEventListener("click", signOut);
+  els.signupForm.addEventListener("submit", (e) => { e.preventDefault(); createBusiness(); });
+  els.suBusiness.addEventListener("input", () => { if (!state.slugEdited) els.suSlug.value = slugify(els.suBusiness.value); });
+  els.suSlug.addEventListener("input", () => { state.slugEdited = !!els.suSlug.value; });
+  for (const c of CURRENCIES) { const o = el("option", null, c); o.value = c; els.suCurrency.append(o); }
+  els.slugPrefix.textContent = `${window.location.host}/b/`;
+  window.addEventListener("hashchange", () => { if (state.me) go(sectionFromHash()); });
+
+  // ---------- start ----------
+
+  fetch(`${API}/api/v1/staff/me`)
+    .then(async (res) => { if (res.ok) start(await res.json()); else showLogin(); })
+    .catch(() => showLogin("Can't reach the server. Check that it's running, then reload the page."));
+})();

@@ -7,6 +7,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
+from app.business.service import business_id_of_customer
 from app.config import get_settings
 from app.graph.agents import AGENT_TOOLS, billing_agent_node, general_agent_node, technical_agent_node
 from app.graph.history import last_human_index, latest_user_text
@@ -25,7 +26,7 @@ AgentName = Literal["billing_agent", "technical_agent", "general_agent"]
 
 TOOL_REGISTRY = {t.name: t for tools in AGENT_TOOLS.values() for t in tools}
 # Arguments the executor fills in from the signed-in session, never from the model.
-INJECTED_ARGS = ("customer_id", "thread_id")
+INJECTED_ARGS = ("customer_id", "thread_id", "business_id")
 TOOL_INJECTIONS = {name: [a for a in INJECTED_ARGS if a in inspect.signature(t.func).parameters]
                    for name, t in TOOL_REGISTRY.items()}
 CUSTOMER_SCOPED = {name for name, args in TOOL_INJECTIONS.items() if "customer_id" in args}
@@ -90,7 +91,8 @@ def tool_execution_node(state: SupportState, config: RunnableConfig = None) -> d
             if blocked is not None:
                 result = blocked
             else:
-                injected = {"customer_id": state["customer_id"], "thread_id": _thread(config)}
+                injected = {"customer_id": state["customer_id"], "thread_id": _thread(config),
+                            "business_id": state.get("business_id") or business_id_of_customer(state["customer_id"])}
                 for arg in TOOL_INJECTIONS.get(name, []):
                     args[arg] = injected[arg]                   # overrides anything the model sent
                 try:

@@ -8,6 +8,7 @@ class SupportState(TypedDict, total=False):
     # Full conversation for this session; add_messages appends instead of overwriting.
     messages: Annotated[List[AnyMessage], add_messages]
     customer_id: str
+    business_id: str          # the business the customer belongs to; decides prompts and documents
     # Set by the supervisor each turn.
     intent: Optional[str]
     assigned_agent: Optional[str]

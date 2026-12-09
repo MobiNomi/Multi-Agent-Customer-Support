@@ -1,0 +1,27 @@
+# Run the app on Postgres instead of SQLite:
+#   docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build
+# Business data and saved conversations both go to Postgres (kept in the pg-data volume).
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: support
+      POSTGRES_PASSWORD: support        # local only; use a real secret anywhere else
+      POSTGRES_DB: support
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U support -d support"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  app:
+    environment:
+      DATABASE_URL: postgresql://support:support@db:5432/support
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pg-data:

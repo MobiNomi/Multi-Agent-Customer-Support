@@ -1,3 +1,4 @@
+import html
 import logging
 import uuid
 from contextlib import asynccontextmanager
@@ -7,7 +8,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphRecursionError
@@ -16,6 +17,7 @@ from pydantic import BaseModel, Field
 from app.actions.service import ActionError, actions_by_ids
 from app.actions.updates import as_message, missing_updates
 from app.api import actions as actions_api
+from app.api import setup as setup_api
 from app.api import staff as staff_api
 from app.api.conversation import thread_id_for, thread_messages, with_actions
 from app.api.schemas import ActionOut
@@ -24,11 +26,13 @@ from app.auth.ratelimit import SlidingWindowLimiter
 from app.auth.service import (AccountLocked, AuthUser, EmailTaken, LoginFailed, authenticate,
                               register_customer, validate_registration)
 from app.auth.session import start_session
+from app.business import knowledge
+from app.business.service import BusinessNotFound, business_count, default_business, resolve
 from app.config import get_settings
 from app.database.connection import check_db, init_db, session_scope
 from app.database.models import Customer
-from app.database.seed import (DEMO_ACCOUNTS, DEMO_PASSWORD, DEMO_STAFF, ensure_demo_passwords, ensure_demo_payments,
-                               ensure_demo_staff, seed_if_empty)
+from app.database.seed import (DEMO_ACCOUNTS, DEMO_PASSWORD, DEMO_STAFF, DEMO_TEAM, ensure_demo_passwords,
+                               ensure_demo_payments, ensure_demo_staff, ensure_demo_store, seed_if_empty)
 from app.graph.history import (current_turn_action_ids, current_turn_reply, current_turn_retrieved,
                                current_turn_sources, current_turn_tool_calls)
 from app.graph.workflow import build_support_graph
@@ -37,7 +41,6 @@ from app.guardrails.notes import record as record_guardrails
 from app.guardrails.sensitive import mask_sensitive
 from app.llm import LLMNotConfiguredError
 from app.memory import open_checkpointer
-from app.rag.knowledge_base import get_knowledge_base
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s - %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)   # don't log every Groq HTTP call
@@ -55,31 +58,38 @@ async def lifespan(app: FastAPI):
     if settings.demo_mode and ensure_demo_passwords():
         logger.info("Demo accounts can now sign in with the demo password")
     if settings.demo_mode and ensure_demo_staff():
-        logger.info("Added the demo staff account %s", DEMO_STAFF["email"])
+        logger.info("Demo owner account ready: %s", DEMO_STAFF["email"])
     if settings.demo_mode and ensure_demo_payments():
         logger.info("Added new demo payments (Sara's duplicate charge on ORD-1035)")
+    if settings.demo_mode and ensure_demo_store():
+        logger.info("Added the second demo business, Neel Threads: chat at /b/neel-threads")
+    for name in knowledge.import_pending_folders():
+        logger.info("Imported the documents in %s into %s", settings.knowledge_dir, name)
     if not settings.auth_secret:
         logger.warning("AUTH_SECRET is not set: everyone is signed out whenever the server restarts. "
                        "Set AUTH_SECRET in .env.")
-    try:  # build the search index now, so the first chat isn't slow and problems show at startup
-        kb = get_knowledge_base()
-        logger.info("Knowledge base ready: %d documents, %d chunks", len(kb.doc_ids), len(kb.chunks))
-    except FileNotFoundError as exc:
-        logger.warning("Knowledge base unavailable: %s", exc)
+    default = default_business()
+    if default:   # build the default business's search index now, so the first chat isn't slow
+        kb = knowledge.knowledge_for(default.id)
+        logger.info("%d business(es). Default: %s, %d documents, %d chunks", business_count(), default.name,
+                    len(kb.doc_ids), len(kb.chunks))
+    else:
+        logger.warning("No business yet. Create one at http://127.0.0.1:8000/setup")
     app.state.registration_limiter = SlidingWindowLimiter(settings.registrations_per_hour, 3600)
+    app.state.business_signup_limiter = SlidingWindowLimiter(settings.business_signups_per_hour, 3600)
     app.state.chat_limiter = SlidingWindowLimiter(settings.chat_messages_per_minute, 60)
     # Checkpointer = per-session conversation memory (SQLite by default, survives restarts).
     with open_checkpointer() as checkpointer:
         app.state.graph = build_support_graph(checkpointer=checkpointer)
         logger.info("Chat page: http://127.0.0.1:8000  |  Staff console: http://127.0.0.1:8000/staff  |  "
-                    "API docs: http://127.0.0.1:8000/docs")
+                    "Setup panel: http://127.0.0.1:8000/setup  |  API docs: http://127.0.0.1:8000/docs")
         yield
 
 
 app = FastAPI(
     title="Multi-Agent Customer Support System",
     description="Customer support API powered by LangGraph and Groq.",
-    version="1.8.0",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -90,12 +100,18 @@ if get_settings().cors_origins:  # only needed when the chat UI is hosted on ano
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 app.include_router(actions_api.router)
 app.include_router(staff_api.router)
+app.include_router(setup_api.router)
 
 
 @app.exception_handler(ActionError)
 def action_error(request: Request, exc: ActionError):
     """Refused or impossible steps on a request (not found, already decided, expired, missing reason)."""
     return JSONResponse({"detail": exc.message}, status_code=exc.status_code)
+
+
+@app.exception_handler(BusinessNotFound)
+def business_not_found(request: Request, exc: BusinessNotFound):
+    return JSONResponse({"detail": str(exc)}, status_code=404)
 
 
 # ---------- models ----------
@@ -160,19 +176,39 @@ class SessionHistory(BaseModel):
     last_update_id: int = Field(0, description="Poll /sessions/{id}/updates?after=<this> for newer support messages.")
 
 
+BUSINESS_FIELD = Field(default=None, max_length=60, examples=["acmecloud"],
+                       description="The business's link name (from /b/<slug>). Empty = the default business.")
+
+
 class LoginRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=254, examples=["ali@example.com"])
     password: str = Field(..., min_length=1, max_length=256, examples=["demo1234"])
+    business: Optional[str] = BUSINESS_FIELD
 
 
 class RegisterRequest(BaseModel):
     name: str = Field(..., max_length=200, examples=["Ayesha Malik"])
     email: str = Field(..., max_length=254, examples=["ayesha@example.com"])
     password: str = Field(..., max_length=256, examples=["a-long-password"])
+    business: Optional[str] = BUSINESS_FIELD
 
 
 class AuthOptions(BaseModel):
     registration_enabled: bool
+    business_signup_enabled: bool = False
+
+
+class BusinessBrief(BaseModel):
+    slug: str
+    name: str
+    bot_name: str
+    currency: str
+
+
+class PublicBusiness(BusinessBrief):
+    """What the chat page shows before anyone signs in."""
+    greeting: str
+    chat_path: str
 
 
 class Account(BaseModel):
@@ -181,6 +217,7 @@ class Account(BaseModel):
     email: str
     plan: str
     orders: List[str]
+    business: Optional[BusinessBrief] = None
 
 
 class LoginResponse(BaseModel):
@@ -197,22 +234,51 @@ class DemoAccount(BaseModel):
     plan: str
     password: str
     role: str = "customer"
+    business_slug: Optional[str] = None
+    business_name: Optional[str] = None
+
+
+def _brief(profile) -> BusinessBrief:
+    return BusinessBrief(slug=profile.slug, name=profile.name, bot_name=profile.bot_name, currency=profile.currency)
 
 
 def _account(user: AuthUser) -> Account:
-    return Account(id=user.id, name=user.name, email=user.email, plan=user.plan, orders=user.orders)
+    from app.business.service import get_profile
+    profile = get_profile(user.business_id)
+    return Account(id=user.id, name=user.name, email=user.email, plan=user.plan, orders=user.orders,
+                   business=_brief(profile) if profile else None)
 
 
 # ---------- pages ----------
 
+def _chat_page(profile, status_code: int = 200) -> HTMLResponse:
+    """The chat page with the business's name filled in (the script reads the rest from the API)."""
+    page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    name = html.escape(profile.name) if profile else "Customer"
+    return HTMLResponse(page.replace("{{BUSINESS_NAME}}", name), status_code=status_code)
+
+
 @app.get("/", include_in_schema=False)
 def chat_page():
-    return FileResponse(STATIC_DIR / "index.html")
+    return _chat_page(default_business())
+
+
+@app.get("/b/{slug}", include_in_schema=False)
+def business_chat_page(slug: str):
+    """The same chat page for any business. Unknown link: the page says so (status 404)."""
+    from app.business.service import get_by_slug
+    profile = get_by_slug(slug)
+    return _chat_page(profile, 200 if profile else 404)
 
 
 @app.get("/staff", include_in_schema=False)
 def staff_console_page():
     return FileResponse(STATIC_DIR / "staff.html")
+
+
+@app.get("/setup", include_in_schema=False)
+def setup_page():
+    return FileResponse(STATIC_DIR / "setup.html")
 
 
 # ---------- API ----------
@@ -222,10 +288,12 @@ def health_check():
     settings = get_settings()
     db_ok = check_db()
     try:
-        kb = get_knowledge_base()
-        knowledge = f"{len(kb.doc_ids)} documents, {len(kb.chunks)} chunks"
-    except FileNotFoundError:
-        knowledge = "missing knowledge folder"
+        default = default_business()
+        kb = knowledge.knowledge_for(default.id) if default else None
+        docs = f"{len(kb.doc_ids)} documents, {len(kb.chunks)} chunks (default business)" if kb else "no business yet"
+        businesses = business_count()
+    except Exception:
+        docs, businesses = "unavailable", 0
     body = {
         "status": "ok" if db_ok else "error",
         "service": "multi-agent-support-api",
@@ -233,7 +301,8 @@ def health_check():
         "llm": "configured" if settings.groq_api_key else "missing GROQ_API_KEY",
         "model": settings.llm_model,
         "memory": settings.memory_backend,
-        "knowledge": knowledge,
+        "businesses": businesses,
+        "knowledge": docs,
     }
     return JSONResponse(body, status_code=200 if db_ok else 503)
 
@@ -276,6 +345,7 @@ def chat_endpoint(request: ChatRequest, user: AuthUser = Depends(get_current_cus
     turn_input = {
         "messages": updates + [HumanMessage(content=message)],
         "customer_id": customer_id,
+        "business_id": user.business_id,
         # Per-turn fields start clean even though the conversation persists.
         "ticket_id": None,
         "needs_human": False,
@@ -339,17 +409,38 @@ def session_history(session_id: str, user: AuthUser = Depends(get_current_custom
 
 @app.get("/api/v1/demo/accounts", response_model=List[DemoAccount])
 def demo_accounts():
-    """Demo sign-ins shown on the sign-in pages (role "staff" is for the console). Off with DEMO_MODE=false."""
+    """Demo sign-ins shown on the sign-in pages: customers of each demo business, and the owners (role
+    "owner") who use the console and setup panel. Off with DEMO_MODE=false."""
     if not get_settings().demo_mode:
         raise HTTPException(status_code=404, detail="Not found")
     accounts = []
     with session_scope() as session:
-        for account_id in (*DEMO_ACCOUNTS, DEMO_STAFF["id"]):
+        for account_id in (*DEMO_ACCOUNTS, *DEMO_TEAM):
             c = session.get(Customer, account_id)
-            if c is not None and c.password_hash:
+            if c is not None and c.password_hash and c.disabled_at is None:
+                b = c.business
                 accounts.append(DemoAccount(name=c.name, email=c.email, plan=c.plan, password=DEMO_PASSWORD,
-                                            role=c.role or "customer"))
+                                            role=c.role or "customer", business_slug=b.slug if b else None,
+                                            business_name=b.name if b else None))
     return accounts
+
+
+@app.get("/api/v1/businesses/default", response_model=PublicBusiness)
+def default_business_info():
+    """The business shown at / (404 if no business has been set up yet)."""
+    return _public(resolve(None))
+
+
+@app.get("/api/v1/businesses/{slug}", response_model=PublicBusiness)
+def business_info(slug: str):
+    """Name, assistant name and greeting for the chat page at /b/<slug>."""
+    return _public(resolve(slug))
+
+
+def _public(profile) -> PublicBusiness:
+    greeting = profile.greeting or f"Hi, I'm {profile.bot_name}. How can I help you today?"
+    return PublicBusiness(slug=profile.slug, name=profile.name, bot_name=profile.bot_name, currency=profile.currency,
+                          greeting=greeting, chat_path=f"/b/{profile.slug}")
 
 
 # ---------- sign-in ----------
@@ -357,8 +448,9 @@ def demo_accounts():
 @app.post("/api/v1/auth/login", response_model=LoginResponse)
 def login(body: LoginRequest, response: Response):
     """Check email and password; on success set the session cookie and return the token."""
+    business = resolve(body.business)
     try:
-        user, token_version = authenticate(body.email, body.password)
+        user, token_version = authenticate(body.email, body.password, business_id=business.id)
     except AccountLocked as exc:
         minutes = max(1, round(exc.retry_after_seconds / 60))
         raise HTTPException(status_code=429,
@@ -368,7 +460,7 @@ def login(body: LoginRequest, response: Response):
     except LoginFailed:
         raise HTTPException(status_code=401, detail="Email or password is incorrect.")
     if user.role != "customer":
-        raise HTTPException(status_code=403, detail="This is a staff account. Sign in on the staff console at /staff.")
+        raise HTTPException(status_code=403, detail="This is a team account. Sign in on the staff console at /staff.")
 
     return _start_session(response, user, token_version)
 
@@ -381,7 +473,8 @@ def _start_session(response: Response, user: AuthUser, token_version: int) -> Lo
 
 @app.post("/api/v1/auth/register", response_model=LoginResponse, status_code=201)
 def register(body: RegisterRequest, request: Request, response: Response):
-    """Create a customer account (Free plan) and sign it in."""
+    """Create a customer account (Free plan) with the business and sign it in."""
+    business = resolve(body.business)
     if not get_settings().registration_enabled:
         raise HTTPException(status_code=403, detail="New sign-ups are turned off. Contact support for an account.")
     try:  # typos don't count towards the limit; only real attempts do
@@ -398,7 +491,7 @@ def register(body: RegisterRequest, request: Request, response: Response):
                                    f"minute{'s' if minutes != 1 else ''}.",
                             headers={"Retry-After": str(retry_after)})
     try:
-        user, token_version = register_customer(body.name, body.email, body.password)
+        user, token_version = register_customer(body.name, body.email, body.password, business.id)
     except EmailTaken:
         raise HTTPException(status_code=409, detail="An account with this email already exists. Sign in instead.")
     logger.info("New customer registered: %s", user.id)
@@ -409,7 +502,9 @@ def register(body: RegisterRequest, request: Request, response: Response):
 @app.get("/api/v1/auth/options", response_model=AuthOptions)
 def auth_options():
     """What the sign-in page should offer."""
-    return AuthOptions(registration_enabled=get_settings().registration_enabled)
+    settings = get_settings()
+    return AuthOptions(registration_enabled=settings.registration_enabled,
+                       business_signup_enabled=settings.business_signup_enabled)
 
 
 @app.post("/api/v1/auth/logout", status_code=204)

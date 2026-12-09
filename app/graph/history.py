@@ -18,7 +18,7 @@ def is_support_update(msg) -> bool:
 def support_text_for_llm(msg: AIMessage) -> str:
     """How a staff decision or account update reads to the model: clearly not something it said itself."""
     author = msg.additional_kwargs.get("author")
-    label = f"Update from {author} of the AcmeCloud support team" if author else "Account update"
+    label = f"Update from {author} of the support team" if author else "Account update"
     return f"[{label}] {msg.content}"
 
 

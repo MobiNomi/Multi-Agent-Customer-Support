@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String
-from sqlalchemy.orm import declarative_base, relationship
+from sqlalchemy import (Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint,
+                        event)
+from sqlalchemy.orm import Session, declarative_base, relationship
 
 Base = declarative_base()
 
@@ -14,10 +15,51 @@ def utcnow_naive() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+class Business(Base):
+    """One company using the system. Every customer, staff member, order and chat belongs to one business,
+    and nothing is ever shown across businesses."""
+    __tablename__ = "businesses"
+
+    id = Column(String, primary_key=True)                    # e.g. BIZ-1001
+    slug = Column(String, nullable=False, unique=True)       # in the chat link: /b/<slug>
+    name = Column(String, nullable=False)                    # "AcmeCloud"
+    bot_name = Column(String, nullable=False, default="Support assistant")
+    about = Column(String, nullable=False, default="")       # what the business sells, in a sentence or two
+    tone = Column(String, nullable=False, default="friendly")  # friendly, formal or brief
+    greeting = Column(String, nullable=False, default="")    # first line customers see in the chat
+    support_email = Column(String, nullable=True)
+    currency = Column(String, nullable=False, default="USD")  # USD, PKR, ...
+    knowledge_version = Column(Integer, nullable=False, default=0)  # bumped on every document change
+    created_at = Column(DateTime, default=utcnow_naive)
+    updated_at = Column(DateTime, default=utcnow_naive)
+
+
+class KnowledgeDoc(Base):
+    """A help document a business uploaded (policy, FAQ, price list). The assistant answers from these."""
+    __tablename__ = "knowledge_docs"
+    __table_args__ = (UniqueConstraint("business_id", "doc_id", name="uq_knowledge_docs_business_doc"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    business_id = Column(String, ForeignKey("businesses.id"), nullable=False, index=True)
+    doc_id = Column(String, nullable=False)                  # short name, e.g. "refund-policy"
+    title = Column(String, nullable=False)
+    category = Column(String, nullable=False, default="general")
+    body = Column(Text, nullable=False)                      # markdown or plain text
+    source = Column(String, nullable=False, default="editor")  # file name it came from, or "editor"
+    created_at = Column(DateTime, default=utcnow_naive)
+    updated_at = Column(DateTime, default=utcnow_naive)
+    updated_by = Column(String, nullable=True)               # name of whoever saved it last
+
+
+def _business_fk():
+    return Column(String, ForeignKey("businesses.id"), nullable=True, index=True)
+
+
 class Customer(Base):
     __tablename__ = "customers"
 
     id = Column(String, primary_key=True)  # e.g. CUS-1001
+    business_id = _business_fk()           # always set; nullable only so older databases can be upgraded
     name = Column(String, nullable=False)
     email = Column(String, nullable=False)
     plan = Column(String, default="Pro")    # Free, Pro, Enterprise
@@ -30,7 +72,9 @@ class Customer(Base):
     locked_until = Column(DateTime, nullable=True)           # naive UTC
     last_login_at = Column(DateTime, nullable=True)          # naive UTC
     token_version = Column(Integer, nullable=False, default=0, server_default="0")  # bump to sign out everywhere
+    disabled_at = Column(DateTime, nullable=True)            # staff removed from the team can't sign in
 
+    business = relationship("Business")
     orders = relationship("Order", back_populates="customer")
     tickets = relationship("SupportTicket", back_populates="customer")
 
@@ -39,6 +83,7 @@ class Order(Base):
     __tablename__ = "orders"
 
     id = Column(String, primary_key=True)  # e.g. ORD-1034
+    business_id = _business_fk()
     customer_id = Column(String, ForeignKey("customers.id"), nullable=False)
     amount = Column(Float, nullable=False)
     status = Column(String, nullable=False) # Processing, Delivered, Cancelled
@@ -52,6 +97,7 @@ class Payment(Base):
     __tablename__ = "payments"
 
     id = Column(String, primary_key=True)  # e.g. PAY-5001
+    business_id = _business_fk()
     customer_id = Column(String, ForeignKey("customers.id"), nullable=False)
     order_id = Column(String, ForeignKey("orders.id"), nullable=False)
     amount = Column(Float, nullable=False)
@@ -66,6 +112,7 @@ class SupportTicket(Base):
     __tablename__ = "tickets"
 
     id = Column(String, primary_key=True)  # e.g. TCK-9001
+    business_id = _business_fk()
     customer_id = Column(String, ForeignKey("customers.id"), nullable=False)
     category = Column(String, nullable=False)  # Billing, Technical, General
     priority = Column(String, default="Medium")  # Low, Medium, High, Urgent
@@ -101,6 +148,7 @@ class PendingAction(Base):
     """
     __tablename__ = "pending_actions"
     id = Column(String, primary_key=True)                     # e.g. ACT-1A2B3C4D
+    business_id = _business_fk()
     customer_id = Column(String, ForeignKey("customers.id"), nullable=False, index=True)
     thread_id = Column(String, nullable=True, index=True)     # the chat where it was proposed
     kind = Column(String, nullable=False)                     # refund, update_email, cancel_order
@@ -129,6 +177,7 @@ class ConversationUpdate(Base):
     """
     __tablename__ = "conversation_updates"
     id = Column(Integer, primary_key=True, autoincrement=True)
+    business_id = _business_fk()
     thread_id = Column(String, nullable=False, index=True)
     customer_id = Column(String, ForeignKey("customers.id"), nullable=False)
     kind = Column(String, nullable=False)          # action_submitted, action_completed, staff_approved, ...
@@ -143,6 +192,7 @@ class GuardrailEvent(Base):
     """One row each time a guardrail fires. Never contains the sensitive text itself."""
     __tablename__ = "guardrail_events"
     id = Column(Integer, primary_key=True, autoincrement=True)
+    business_id = _business_fk()
     created_at = Column(DateTime, default=utcnow, index=True)
     customer_id = Column(String, index=True, nullable=True)
     thread_id = Column(String, nullable=True)
@@ -150,3 +200,31 @@ class GuardrailEvent(Base):
     kind = Column(String, nullable=False, index=True)
     detail = Column(String, default="")
 
+
+
+# ---------- every row knows its business ----------
+
+STAFF_ROLES = ("staff", "owner")   # "staff" = support agent; "owner" also manages the business setup
+
+
+@event.listens_for(Session, "before_flush")
+def _fill_business_id(session, flush_context, instances):
+    """Rows that belong to a customer (orders, payments, tickets, requests, chat updates) get the customer's
+    business automatically, so no code path can forget it. A new account without a business is a bug."""
+    pending_customers = {obj.id: obj for obj in session.new if isinstance(obj, Customer)}
+    for obj in session.new:
+        if isinstance(obj, Customer):
+            if obj.business_id is None:
+                raise ValueError(f"Account {obj.id} has no business_id")
+            continue
+        if not hasattr(obj, "business_id") or getattr(obj, "business_id") is not None:
+            continue
+        customer_id = getattr(obj, "customer_id", None)
+        if not customer_id:
+            continue
+        owner = pending_customers.get(customer_id)
+        if owner is None:
+            with session.no_autoflush:
+                owner = session.get(Customer, customer_id)
+        if owner is not None:
+            obj.business_id = owner.business_id

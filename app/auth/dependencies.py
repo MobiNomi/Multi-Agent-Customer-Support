@@ -49,8 +49,16 @@ get_current_user = get_current_customer
 
 def get_current_staff(request: Request,
                       credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer)) -> AuthUser:
-    """The signed-in staff member. Customers get 403."""
+    """The signed-in staff member (support agent or owner). Customers get 403."""
     user = _user(credentials.credentials if credentials else request.cookies.get(STAFF_COOKIE_NAME))
-    if user.role != "staff":
+    if not user.is_staff:
         raise HTTPException(status_code=403, detail="This account doesn't have access to the staff console.")
+    return user
+
+
+def get_current_owner(user: AuthUser = Depends(get_current_staff)) -> AuthUser:
+    """The signed-in business owner (the setup panel). Support agents get 403."""
+    if not user.is_owner:
+        raise HTTPException(status_code=403, detail="Only the business owner can change the setup. "
+                                                    "Ask your owner to give you the owner role.")
     return user

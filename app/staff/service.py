@@ -1,4 +1,8 @@
-"""What the staff console reads and does: the approval queue, the ticket inbox, replies and closing."""
+"""What the staff console reads and does: the approval queue, the ticket inbox, replies and closing.
+
+Everything is limited to the staff member's own business: another business's request or ticket looks
+exactly like one that doesn't exist.
+"""
 import json
 from typing import List, Optional, Tuple
 
@@ -29,18 +33,25 @@ def _ticket(t: SupportTicket, name: Optional[str] = None) -> dict:
 
 # ---------- queue ----------
 
-def queue() -> dict:
+def _names(s, business_id: str) -> dict:
+    return dict(s.query(Customer.id, Customer.name).filter(Customer.business_id == business_id).all())
+
+
+def queue(business_id: str) -> dict:
     """Refunds waiting for approval (oldest first), open tickets (most urgent first), recent decisions."""
     with session_scope() as s:
-        names = dict(s.query(Customer.id, Customer.name).all())
+        names = _names(s, business_id)
         waiting = (s.query(PendingAction)
-                   .filter(PendingAction.status == "awaiting_staff", PendingAction.requires_staff.is_(True))
+                   .filter(PendingAction.business_id == business_id,
+                           PendingAction.status == "awaiting_staff", PendingAction.requires_staff.is_(True))
                    .order_by(PendingAction.confirmed_at, PendingAction.created_at).all())
-        tickets = s.query(SupportTicket).filter(SupportTicket.status.in_(OPEN_TICKET_STATUSES)).all()
+        tickets = (s.query(SupportTicket)
+                   .filter(SupportTicket.business_id == business_id,
+                           SupportTicket.status.in_(OPEN_TICKET_STATUSES)).all())
         tickets.sort(key=lambda t: (PRIORITY_ORDER.get(t.priority, 9), -(t.created_at.timestamp()
                                                                         if t.created_at else 0)))
         recent = (s.query(PendingAction)
-                  .filter(PendingAction.requires_staff.is_(True),
+                  .filter(PendingAction.business_id == business_id, PendingAction.requires_staff.is_(True),
                           PendingAction.status.in_(("completed", "rejected", "failed")),
                           PendingAction.resolved_by.isnot(None))
                   .order_by(PendingAction.resolved_at.desc()).limit(15).all())
@@ -60,20 +71,20 @@ def queue() -> dict:
 
 # ---------- one request ----------
 
-def action_detail(action_id: str) -> dict:
+def action_detail(action_id: str, business_id: str) -> dict:
     """Everything a staff member needs to decide: the request, the customer, the payment and its order."""
     with session_scope() as s:
         a = s.get(PendingAction, action_id)
-        if a is None or not a.requires_staff:
+        if a is None or not a.requires_staff or a.business_id != business_id:
             raise ActionNotFound("Request not found.")
         detail = action_dict(a)
         customer = s.get(Customer, a.customer_id)
         detail["customer"] = _customer(customer)
-        names = dict(s.query(Customer.id, Customer.name).all())
+        names = _names(s, business_id)
         detail["resolved_by_name"] = names.get(a.resolved_by)
         data = json.loads(a.payload or "{}")
         if a.kind == "refund":
-            p = s.query(Payment).filter_by(transaction_id=data.get("transaction_id")).first()
+            p = s.query(Payment).filter_by(transaction_id=data.get("transaction_id"), customer_id=a.customer_id).first()
             order = s.get(Order, data.get("order_id")) if data.get("order_id") else None
             detail["payment"] = None if p is None else {
                 "transaction_id": p.transaction_id, "amount": p.amount, "status": p.status,
@@ -98,12 +109,16 @@ def _ticket_full(t: SupportTicket) -> dict:
     return detail
 
 
-def ticket_detail(ticket_id: str) -> dict:
+def _load_ticket(s, ticket_id: str, business_id: str) -> SupportTicket:
+    t = s.get(SupportTicket, ticket_id)
+    if t is None or t.business_id != business_id:
+        raise ActionNotFound("Ticket not found.")
+    return t
+
+
+def ticket_detail(ticket_id: str, business_id: str) -> dict:
     with session_scope() as s:
-        t = s.get(SupportTicket, ticket_id)
-        if t is None:
-            raise ActionNotFound("Ticket not found.")
-        return _ticket_full(t)
+        return _ticket_full(_load_ticket(s, ticket_id, business_id))
 
 
 def reply(ticket_id: str, staff: AuthUser, message: str) -> Tuple[dict, List[dict]]:
@@ -114,9 +129,7 @@ def reply(ticket_id: str, staff: AuthUser, message: str) -> Tuple[dict, List[dic
     if len(message) > 4000:
         raise InvalidDecision("Keep the reply under 4,000 characters.")
     with session_scope() as s:
-        t = s.get(SupportTicket, ticket_id)
-        if t is None:
-            raise ActionNotFound("Ticket not found.")
+        t = _load_ticket(s, ticket_id, staff.business_id)
         if t.status == "Closed":
             raise ActionConflict("This ticket is closed.")
         s.add(TicketReply(ticket_id=t.id, staff_id=staff.id, author=staff.name, body=message,
@@ -130,9 +143,7 @@ def reply(ticket_id: str, staff: AuthUser, message: str) -> Tuple[dict, List[dic
 def close(ticket_id: str, staff: AuthUser, message: str = "") -> Tuple[dict, List[dict]]:
     message = (message or "").strip()[:4000]
     with session_scope() as s:
-        t = s.get(SupportTicket, ticket_id)
-        if t is None:
-            raise ActionNotFound("Ticket not found.")
+        t = _load_ticket(s, ticket_id, staff.business_id)
         if t.status == "Closed":
             raise ActionConflict("This ticket is already closed.")
         t.status, t.closed_at = "Closed", utcnow_naive()

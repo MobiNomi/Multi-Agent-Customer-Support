@@ -25,6 +25,10 @@ def get_engine() -> Engine:
     is_sqlite = url.get_backend_name() == "sqlite"
 
     kwargs: dict = {"echo": settings.sql_echo, "pool_pre_ping": True}
+    if url.get_backend_name() == "postgresql":
+        # Times are stored without a time zone and always mean UTC; make the server agree.
+        kwargs["connect_args"] = {"options": "-c timezone=utc"}
+        kwargs.update(pool_size=5, max_overflow=10)
     if is_sqlite:
         # FastAPI serves requests from a thread pool; SQLite must allow cross-thread use.
         kwargs["connect_args"] = {"check_same_thread": False}

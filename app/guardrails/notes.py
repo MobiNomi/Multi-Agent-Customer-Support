@@ -15,7 +15,7 @@ MESSAGES = {
     "iban_masked": "A bank account number (IBAN) was hidden before the message was sent to the AI or saved.",
     "injection_blocked": "The message looked like an attempt to change how the assistant works, so it was "
                          "stopped before reaching the AI.",
-    "off_topic": "The request isn't about AcmeCloud, so no agent was used.",
+    "off_topic": "The request isn't about this business, so no agent was used.",
     "unsafe": "The request is something the assistant can't help with, so no agent was used.",
     "ticket_reused": "A ticket on the same topic was opened in the last hour, so it was reused instead of "
                      "opening another.",

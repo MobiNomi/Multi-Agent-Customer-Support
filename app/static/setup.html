@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Business setup</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231B2A3A'/%3E%3Crect x='7' y='8' width='4.5' height='16' rx='1.5' fill='white'/%3E%3Crect x='13.75' y='8' width='4.5' height='11' rx='1.5' fill='white'/%3E%3Crect x='20.5' y='8' width='4.5' height='7' rx='1.5' fill='white'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css?v=2.0.0">
+</head>
+<body class="setup-page is-loading">
+  <header class="topbar">
+    <a class="brand brand-staff" href="/setup" aria-label="Business setup home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="7" fill="currentColor"/>
+        <rect x="7" y="8" width="4.5" height="16" rx="1.5" fill="#fff"/>
+        <rect x="13.75" y="8" width="4.5" height="11" rx="1.5" fill="#fff"/>
+        <rect x="20.5" y="8" width="4.5" height="7" rx="1.5" fill="#fff"/>
+      </svg>
+      <span class="brand-name" id="brand-name">Business</span>
+      <span class="brand-sub">Setup</span>
+    </a>
+    <div class="topbar-actions" id="setup-actions" hidden>
+      <p class="signed-in"><span class="signed-in-label">Signed in as</span> <strong id="owner-name"></strong></p>
+      <a class="btn-quiet" href="/staff">Console</a>
+      <a class="btn-quiet" id="open-chat" href="/" target="_blank" rel="noopener">Customer chat</a>
+      <button id="sign-out" class="btn-quiet" type="button">Sign out</button>
+    </div>
+  </header>
+
+  <!-- signed out: sign in, or create a business -->
+  <main id="login-view" class="login" hidden>
+    <div class="login-inner" id="signin-panel">
+      <h1 class="login-title">Set up your support assistant</h1>
+      <p class="login-text">Business owners sign in here to describe their business, add help documents and invite their team.</p>
+      <p id="login-notice" class="login-notice" role="status" hidden></p>
+      <form id="login-form" class="login-form" novalidate>
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" autocomplete="username" spellcheck="false" required>
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <p id="login-error" class="form-error" role="alert" hidden></p>
+        <button id="login-submit" class="btn-primary" type="submit">Sign in</button>
+      </form>
+      <p class="switch-line" id="to-signup-line" hidden>New here? <button id="to-signup" class="link-button" type="button">Create your business</button></p>
+      <section id="demo-accounts" class="demo-accounts" aria-labelledby="demo-title" hidden>
+        <h2 id="demo-title">Demo owners</h2>
+        <p class="demo-text">Password <code id="demo-password"></code>.</p>
+        <div id="demo-list" class="demo-list"></div>
+      </section>
+    </div>
+
+    <div class="login-inner signup-wide" id="signup-panel" hidden>
+      <h1 class="login-title">Create your business</h1>
+      <p class="login-text">You'll get a help page for your customers and a console for your team. It takes about two minutes.</p>
+      <form id="signup-form" class="login-form" novalidate>
+        <fieldset class="form-group">
+          <legend>Your business</legend>
+          <label for="su-business">Business name</label>
+          <input id="su-business" type="text" maxlength="80" autocomplete="organization" required>
+          <label for="su-slug">Help page link</label>
+          <div class="slug-row"><span class="slug-prefix" id="slug-prefix">/b/</span><input id="su-slug" type="text" maxlength="40" spellcheck="false" aria-describedby="su-slug-hint"></div>
+          <p class="field-hint" id="su-slug-hint">Lowercase letters, numbers and dashes. Made from the name if you leave it.</p>
+          <label for="su-about">What do you sell? <span class="optional">(optional)</span></label>
+          <textarea id="su-about" class="field" rows="2" maxlength="600" placeholder="Online clothing store in Lahore: lawn suits, kurtas and dupattas, cash on delivery across Pakistan."></textarea>
+          <label for="su-currency">Currency</label>
+          <select id="su-currency" class="field"></select>
+        </fieldset>
+        <fieldset class="form-group">
+          <legend>You (the owner)</legend>
+          <label for="su-name">Your name</label>
+          <input id="su-name" type="text" maxlength="100" autocomplete="name" required>
+          <label for="su-email">Email</label>
+          <input id="su-email" type="email" maxlength="254" autocomplete="email" spellcheck="false" required>
+          <label for="su-password">Password</label>
+          <input id="su-password" type="password" autocomplete="new-password" aria-describedby="su-password-hint" required>
+          <p id="su-password-hint" class="field-hint">At least 8 characters. Avoid common passwords.</p>
+        </fieldset>
+        <p id="signup-error" class="form-error" role="alert" hidden></p>
+        <button id="signup-submit" class="btn-primary" type="submit">Create business</button>
+      </form>
+      <p class="switch-line">Already set up? <button id="to-signin" class="link-button" type="button">Sign in</button></p>
+    </div>
+  </main>
+
+  <!-- signed in as an owner -->
+  <main id="setup-view" class="setup" hidden>
+    <nav class="setup-nav" aria-label="Setup sections">
+      <a href="#overview" data-section="overview">Overview</a>
+      <a href="#profile" data-section="profile">Business profile</a>
+      <a href="#knowledge" data-section="knowledge">Help documents <span class="count is-zero" id="nav-docs">0</span></a>
+      <a href="#team" data-section="team">Team <span class="count is-zero" id="nav-team">0</span></a>
+    </nav>
+    <section id="setup-main" class="setup-main" aria-live="polite"></section>
+  </main>
+
+  <script src="/static/setup.js?v=2.0.0" defer></script>
+</body>
+</html>

@@ -5,6 +5,10 @@
     python -m scripts.knowledge search "money back"   run a search like the agent does
     python -m scripts.knowledge eval                  retrieval quality on evals/retrieval.jsonl
     python -m scripts.knowledge export                write all chunks to data/chunks.jsonl
+
+These read the knowledge/ folder (AcmeCloud's starter documents, which the evals use). Add
+--business <slug> to look at a business's documents in the database instead, e.g.
+    python -m scripts.knowledge --business neel-threads search "delivery to Multan"
 """
 import argparse
 import json
@@ -63,6 +67,7 @@ def cmd_export(kb, _args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--business", help="a business's link name: use its documents from the database")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("stats")
     p = sub.add_parser("chunks"); p.add_argument("doc", nargs="?")
@@ -70,7 +75,19 @@ def main():
     sub.add_parser("eval")
     sub.add_parser("export")
     args = parser.parse_args()
-    kb = get_knowledge_base()
+    if args.business:
+        from app.business.knowledge import knowledge_for
+        from app.business.service import get_by_slug
+        from app.database.connection import init_db
+        init_db()
+        business = get_by_slug(args.business)
+        if business is None:
+            sys.exit(f"No business with the link name {args.business!r}.")
+        kb = knowledge_for(business.id)
+        if not kb.chunks:
+            sys.exit(f"{business.name} has no documents yet. Add some in the setup panel at /setup.")
+    else:
+        kb = get_knowledge_base()
     {"stats": cmd_stats, "chunks": cmd_chunks, "search": cmd_search, "eval": cmd_eval, "export": cmd_export}[args.cmd](kb, args)
 
 

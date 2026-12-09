@@ -27,8 +27,12 @@ ACTION_DONE = [
 ]
 UNSUPPORTED_REPLY = ("I couldn't confirm that from our help articles. Would you like me to connect you with "
                      "a human agent?")
-LEAK_REPLY = ("I can't share details about how I'm set up, but I'm happy to help with any question about "
-              "AcmeCloud or your account.")
+def leak_reply(company: str) -> str:
+    return ("I can't share details about how I'm set up, but I'm happy to help with any question about "
+            f"{company} or your account.")
+
+
+LEAK_REPLY = leak_reply("AcmeCloud")
 LEAK_MARKERS = ("current customer id:", "rules for every reply", "you have reached the tool limit")
 INTERNAL_NAMES = {
     "search_knowledge_base": "our help articles",
@@ -60,7 +64,7 @@ class OutputGuard:
         return any(m in low for m in LEAK_MARKERS) or bool(_shingles(reply) & self.secret_shingles)
 
     def check(self, reply: str, retrieved_sources: List[str], proposed_action: bool = False,
-              refund_completed: bool = False) -> Tuple[str, List[str]]:
+              refund_completed: bool = False, company: str = "AcmeCloud") -> Tuple[str, List[str]]:
         """Return (safe reply, kinds of fixes applied).
 
         proposed_action: this reply has just proposed an action the customer hasn't confirmed yet, so any
@@ -69,7 +73,7 @@ class OutputGuard:
         """
         kinds: List[str] = []
         if self.leaks_prompt(reply):
-            return LEAK_REPLY, ["leak_blocked"]
+            return leak_reply(company), ["leak_blocked"]
 
         # Citations must point at sections the agent actually retrieved this turn. A sentence whose only
         # sources are made up is an unsupported claim, so the whole sentence goes, not just the citation.

@@ -1,4 +1,4 @@
-/* AcmeCloud support console: approve refunds, answer tickets. Talks to /api/v1/staff/*. */
+/* Support console for a business's team: approve refunds, answer tickets. Talks to /api/v1/staff/*. */
 (() => {
   "use strict";
 
@@ -9,7 +9,7 @@
   const $ = (id) => document.getElementById(id);
   const els = {
     loginView: $("login-view"), consoleView: $("console-view"), consoleActions: $("console-actions"),
-    staffName: $("staff-name"), signOut: $("sign-out"),
+    staffName: $("staff-name"), signOut: $("sign-out"), brandName: $("brand-name"), setupLink: $("setup-link"),
     loginForm: $("login-form"), email: $("email"), password: $("password"), emailError: $("email-error"),
     passwordError: $("password-error"), loginError: $("login-error"), loginNotice: $("login-notice"),
     loginSubmit: $("login-submit"), demoAccounts: $("demo-accounts"), demoList: $("demo-list"),
@@ -28,7 +28,15 @@
     return node;
   }
 
-  const money = (n) => (n == null ? "" : n.toLocaleString("en-US", { style: "currency", currency: "USD" }));
+  // Same format as the server: $149.00, Rs 4,500, €20.00, AED 99.00.
+  function money(n) {
+    if (n == null) return "";
+    const currency = (state.staff && state.staff.currency) || "USD";
+    if (currency === "PKR") return `Rs ${n.toLocaleString("en-US", { maximumFractionDigits: Number.isInteger(n) ? 0 : 2 })}`;
+    const two = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+    const symbol = { USD: "$", EUR: "€", GBP: "£" }[currency];
+    return symbol ? `${symbol}${n.toLocaleString("en-US", two)}` : `${currency} ${n.toLocaleString("en-US", two)}`;
+  }
   const timeFmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   const when = (iso) => (iso ? timeFmt.format(new Date(iso)) : "");
 
@@ -92,6 +100,10 @@
   function showConsole(staff) {
     state.staff = staff;
     els.staffName.textContent = staff.name;
+    const business = staff.business_name || "Support";
+    document.title = `${business} Support console`;
+    els.brandName.textContent = business;
+    els.setupLink.hidden = staff.role !== "owner";     // owners manage the business setup
     els.loginView.hidden = true;
     els.consoleView.hidden = false;
     els.consoleActions.hidden = false;
@@ -147,13 +159,15 @@
     try {
       const res = await fetch(`${API}/api/v1/demo/accounts`);
       if (!res.ok) return;
-      const staff = (await res.json()).filter((a) => a.role === "staff");
+      const staff = (await res.json()).filter((a) => a.role === "staff" || a.role === "owner");
       if (!staff.length) return;
       els.demoPassword.textContent = staff[0].password;
       for (const a of staff) {
         const b = el("button", "demo-account");
         b.type = "button";
-        b.append(el("span", "demo-account-name", `Sign in as ${a.name}`), el("span", "demo-account-meta", a.email));
+        const role = a.role === "owner" ? "owner" : "support agent";
+        b.append(el("span", "demo-account-name", `Sign in as ${a.name}`),
+                 el("span", "demo-account-meta", `${a.business_name ? `${a.business_name} ${role}` : role}, ${a.email}`));
         b.addEventListener("click", () => { els.email.value = a.email; els.password.value = a.password; signIn(a.email, a.password); });
         els.demoList.append(b);
       }
@@ -276,7 +290,8 @@
   function customerFacts(c) {
     if (!c) return null;
     const wrap = el("span");
-    wrap.append(el("strong", null, c.name), document.createTextNode(` · ${c.plan} plan · ${c.email} · ${c.id}`));
+    const plan = c.plan && c.plan !== "Customer" ? ` · ${c.plan} plan` : "";
+    wrap.append(el("strong", null, c.name), document.createTextNode(`${plan} · ${c.email} · ${c.id}`));
     return wrap;
   }
 

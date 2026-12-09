@@ -3,10 +3,9 @@ import sys
 
 from app.config import get_settings
 from app.database.connection import check_db, get_engine, init_db, session_scope
-from app.database.models import Customer
+from app.database.models import STAFF_ROLES, Business, Customer, KnowledgeDoc
 from app.llm import check_llm
 from app.memory import count_conversations, open_checkpointer
-from app.rag.knowledge_base import get_knowledge_base
 
 
 def main() -> int:
@@ -18,8 +17,10 @@ def main() -> int:
         init_db()
         with session_scope() as s:
             customers = s.query(Customer).filter(Customer.role == "customer").count()
-            staff = s.query(Customer).filter(Customer.role == "staff").count()
-        print(f"[ok]   database  {url}  ({customers} customers, {staff} staff)")
+            staff = s.query(Customer).filter(Customer.role.in_(STAFF_ROLES)).count()
+            businesses = [(b.name, b.slug, s.query(KnowledgeDoc).filter(KnowledgeDoc.business_id == b.id).count())
+                          for b in s.query(Business).order_by(Business.created_at)]
+        print(f"[ok]   database  {url}  ({len(businesses)} businesses, {customers} customers, {staff} team accounts)")
         if customers == 0:
             print("       empty: run `python -m app.database.seed` or start the API with SEED_DEMO_DATA=true")
         with session_scope() as s:
@@ -29,10 +30,14 @@ def main() -> int:
         tag = "[ok]  " if settings.auth_secret else "[warn]"
         print(f"{tag} sign-in   {can_sign_in} of {customers} customers have a password; {secret}")
         if staff:
-            print(f"[ok]   staff     {staff} staff account{'s' if staff != 1 else ''} for the console at /staff")
+            print(f"[ok]   staff     {staff} team account{'s' if staff != 1 else ''} for the console at /staff")
         else:
-            print("[warn] staff     no staff accounts: create one with `python -m scripts.create_staff <email> "
-                  "\"<name>\" --generate`")
+            print("[warn] staff     no team accounts: create a business at /setup, or run "
+                  "`python -m scripts.create_business`")
+        for name, slug, docs in businesses:
+            tag = "[ok]  " if docs else "[warn]"
+            extra = "" if docs else "  no documents yet: add some at /setup"
+            print(f"{tag} business  {name}  /b/{slug}  ({docs} documents){extra}")
     else:
         ok = False
         print(f"[FAIL] database  {url}  unreachable")
@@ -40,18 +45,12 @@ def main() -> int:
     try:
         with open_checkpointer() as saver:
             n = count_conversations(saver)
-        where = settings.memory_db_path if settings.memory_backend == "sqlite" else "RAM (lost on restart)"
+        where = {"sqlite": settings.memory_db_path, "postgres": "Postgres"}.get(settings.memory_backend,
+                                                                               "RAM (lost on restart)")
         print(f"[ok]   memory    {settings.memory_backend}  {where}  ({n} saved conversations)")
     except Exception as exc:
         ok = False
         print(f"[FAIL] memory    {settings.memory_backend}  {type(exc).__name__}: {exc}")
-
-    try:
-        kb = get_knowledge_base()
-        print(f"[ok]   knowledge {settings.knowledge_dir}  ({len(kb.doc_ids)} documents, {len(kb.chunks)} chunks)")
-    except Exception as exc:
-        ok = False
-        print(f"[FAIL] knowledge {settings.knowledge_dir}  {type(exc).__name__}: {exc}")
 
     try:
         reply = check_llm()

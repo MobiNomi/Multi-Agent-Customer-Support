@@ -53,6 +53,11 @@ class StaffAccount(BaseModel):
     id: str
     name: str
     email: str
+    role: str = Field("staff", description="staff (support agent) or owner (can also change the setup at /setup)")
+    business_id: Optional[str] = None
+    business_name: Optional[str] = None
+    business_slug: Optional[str] = None
+    currency: str = "USD"
 
 
 class StaffLoginRequest(BaseModel):

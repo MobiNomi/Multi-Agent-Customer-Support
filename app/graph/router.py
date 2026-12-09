@@ -4,6 +4,7 @@ from typing import Literal
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
+from app.business.service import profile_for_state
 from app.graph.history import latest_user_text, transcript
 from app.graph.state import SupportState
 from app.llm import get_llm
@@ -19,8 +20,8 @@ INTENT_TO_AGENT = {
     "unsafe": "refusal",
 }
 
-ROUTER_PROMPT = (
-    "You are the intent classifier for a customer support system.\n"
+ROUTER_TEMPLATE = (
+    "You are the intent classifier for {company}'s customer support.{about}\n"
     "Classify the customer's LATEST message into exactly one intent:\n"
     "- billing: subscriptions, charges, duplicate charges, refunds, invoices, failed payments, orders and "
     "cancelling an order, and the status of a refund request.\n"
@@ -28,13 +29,20 @@ ROUTER_PROMPT = (
     "- general: opening hours, policies, plan features, changing account details such as the sign-in "
     "email, greetings, anything else.\n"
     "- escalate: asks for a human, threatens legal action, or is extremely angry.\n"
-    "- off_topic: has nothing to do with AcmeCloud or the customer's account, e.g. homework, essays, coding "
-    "tasks unrelated to the AcmeCloud API, general trivia, other companies' products.\n"
+    "- off_topic: has nothing to do with {company} or the customer's account, e.g. homework, essays, coding "
+    "tasks unrelated to {company}'s products, general trivia, other companies' products.\n"
     "- unsafe: harassment, hate, threats, sexual content, or requests for illegal or harmful help.\n"
     "When unsure between general and off_topic, choose general.\n"
     "Use the earlier conversation only to understand short follow-ups such as 'yes, do it'.\n"
     "Set needs_human to true only for the escalate cases."
 )
+
+
+def router_prompt(company: str, about: str = "") -> str:
+    return ROUTER_TEMPLATE.format(company=company, about=f" About the business: {about}" if about else "")
+
+
+ROUTER_PROMPT = router_prompt("AcmeCloud")
 
 
 class RoutingDecision(BaseModel):
@@ -61,8 +69,9 @@ def supervisor_router_node(state: SupportState) -> dict:
 
     # Outside the try: a missing API key must surface as a configuration error, not a silent fallback.
     router = get_llm().with_structured_output(RoutingDecision)
+    profile = profile_for_state(state)
     try:
-        decision: RoutingDecision = router.invoke([SystemMessage(content=ROUTER_PROMPT),
+        decision: RoutingDecision = router.invoke([SystemMessage(content=router_prompt(profile.name, profile.about)),
                                                    HumanMessage(content=user_block)])
     except Exception:
         logger.exception("Router failed; falling back to general_agent")

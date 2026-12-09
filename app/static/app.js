@@ -1,4 +1,4 @@
-/* AcmeCloud support chat: talks to the FastAPI backend in this project. */
+/* Customer support chat for one business: / is the default business, /b/<slug> any other. */
 (() => {
   "use strict";
 
@@ -44,7 +44,10 @@
   const state = {
     account: null, customerId: null, sessionId: null, busy: false, demoLoaded: false, optionsLoaded: false,
     lastUpdateId: 0, seenUpdates: new Set(), cards: new Map(), pollTimer: null, polling: false,
+    business: null,   // { slug, name, bot_name, greeting, currency, chat_path } from /api/v1/businesses/...
   };
+  const pathMatch = window.location.pathname.match(/^\/b\/([a-z0-9-]+)\/?$/);
+  const BUSINESS_SLUG = pathMatch ? pathMatch[1] : null;   // null = the default business
   const POLL_MS = 8000;   // how often an open chat checks for support-team messages
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const narrow = window.matchMedia("(max-width: 900px)");
@@ -259,8 +262,14 @@
   const CONFIRM_LABELS = { refund: "Confirm refund request", update_email: "Confirm email change", cancel_order: "Confirm cancellation" };
   const UPDATE_TONES = { action_submitted: "wait", action_completed: "done", action_cancelled: "off", action_failed: "stop" };
 
+  // Same format as the server: $149.00, Rs 4,500, €20.00, AED 99.00.
   function money(n) {
-    return n == null ? "" : n.toLocaleString("en-US", { style: "currency", currency: "USD" });
+    if (n == null) return "";
+    const currency = (state.business && state.business.currency) || "USD";
+    if (currency === "PKR") return `Rs ${n.toLocaleString("en-US", { maximumFractionDigits: Number.isInteger(n) ? 0 : 2 })}`;
+    const two = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+    const symbol = { USD: "$", EUR: "€", GBP: "£" }[currency];
+    return symbol ? `${symbol}${n.toLocaleString("en-US", two)}` : `${currency} ${n.toLocaleString("en-US", two)}`;
   }
 
   function cardStatus(a) {
@@ -531,12 +540,21 @@
 
   // ---------- conversation ----------
 
+  // Starter questions. The two demo businesses get ones that fit them; any other business gets general ones.
+  const SUGGESTIONS = {
+    acmecloud: (order) => [order && `I was charged twice for order ${order}`, "Can I get a refund on my yearly plan?",
+      "My API keeps returning error 401", "I want to change the email I sign in with", "I'd like to talk to a person"],
+    "neel-threads": (order) => [order && `Where is my order ${order}?`, "How long does delivery take to Multan?",
+      "Can I exchange a kurta for a bigger size?", "Do you have cash on delivery?", "I'd like to talk to a person"],
+  };
+  const GENERAL_SUGGESTIONS = (order) => [order && `What's happening with my order ${order}?`,
+    "What is your refund policy?", "How long does delivery take?", "I want to change the email I sign in with",
+    "I'd like to talk to a person"];
+
   function suggestions(customer) {
-    const list = [];
-    if (customer && customer.orders.length) list.push(`I was charged twice for order ${customer.orders[0]}`);
-    list.push("Can I get a refund on my yearly plan?", "My API keeps returning error 401",
-              "I want to change the email I sign in with", "I'd like to talk to a person");
-    return list;
+    const order = customer && customer.orders.length ? customer.orders[0] : null;
+    const make = (state.business && SUGGESTIONS[state.business.slug]) || GENERAL_SUGGESTIONS;
+    return make(order).filter(Boolean);
   }
 
   function renderEmptyState() {
@@ -544,8 +562,10 @@
     const first = customer ? customer.name.split(" ")[0] : null;
     const wrap = el("div", "empty");
     wrap.append(el("h1", "empty-title", first ? `Hi ${first}, what can we help with?` : "What can we help with?"));
-    wrap.append(el("p", "empty-text",
-      "Ask about billing, your orders, your account or the API. If you'd rather talk to a person, just say so."));
+    const greeting = state.business && state.business.greeting;
+    wrap.append(el("p", "empty-text", greeting
+      ? `${greeting} If you'd rather talk to a person, just say so.`
+      : "Ask about your orders, payments or your account. If you'd rather talk to a person, just say so."));
     const list = el("div", "suggestions");
     for (const text of suggestions(customer)) {
       const b = el("button", "suggestion", text);
@@ -645,9 +665,15 @@
   // ---------- sign-in ----------
 
   function showChat(account) {
+    if (state.business && account.business && account.business.slug !== state.business.slug) {
+      // Signed in to another business in this browser: that sign-in doesn't count here.
+      showLogin(`You're signed in to ${account.business.name}. Sign in with your ${state.business.name} account to chat here.`);
+      return;
+    }
     state.account = account;
     state.customerId = account.id;
-    els.accountName.textContent = `${account.name} (${account.plan})`;
+    // Plans are a software-company idea; shop customers just have "Customer".
+    els.accountName.textContent = account.plan && account.plan !== "Customer" ? `${account.name} (${account.plan})` : account.name;
     els.loginView.hidden = true;
     els.chatView.hidden = false;
     els.chatActions.hidden = false;
@@ -724,7 +750,7 @@
       const res = await fetch(`${API}/api/v1/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password, business: state.business && state.business.slug }),
       });
       let data = null;
       try { data = await res.json(); } catch { /* ignore */ }
@@ -750,15 +776,34 @@
       const res = await fetch(`${API}/api/v1/demo/accounts`);
       if (!res.ok) return;                 // demo mode is off
       const all = await res.json();
-      const accounts = all.filter((a) => a.role !== "staff");   // staff sign in on the console at /staff
-      els.demoStaff.hidden = !all.some((a) => a.role === "staff");
-      if (!accounts.length) return;
+      const here = state.business ? state.business.slug : null;
+      // This business's customers; team accounts sign in on the console at /staff.
+      const accounts = all.filter((a) => a.role === "customer" && a.business_slug === here);
+      els.demoStaff.hidden = !all.some((a) => a.role !== "customer");
+      const others = new Map(all.filter((a) => a.business_slug && a.business_slug !== here)
+        .map((a) => [a.business_slug, a.business_name]));
+      if (others.size) {
+        const line = el("p", "demo-text demo-other");
+        line.append("Another demo business: ");
+        [...others].forEach(([slug, name], i) => {
+          if (i) line.append(", ");
+          const link = el("a", null, name);
+          link.href = `/b/${slug}`;
+          line.append(link);
+        });
+        line.append(".");
+        els.demoAccounts.append(line);
+      }
+      if (!accounts.length) { els.demoAccounts.hidden = !others.size; return; }
       els.demoPassword.textContent = accounts[0].password;
+      els.demoAccounts.querySelector(".demo-text").firstChild.textContent =
+        accounts.length > 1 ? "Both use the password " : "Password ";
       for (const a of accounts) {
         const b = el("button", "demo-account");
         b.type = "button";
+        const meta = a.plan && a.plan !== "Customer" ? `${a.email}, ${a.plan} plan` : a.email;
         b.append(el("span", "demo-account-name", `Sign in as ${a.name}`),
-                 el("span", "demo-account-meta", `${a.email}, ${a.plan} plan`));
+                 el("span", "demo-account-meta", meta));
         b.addEventListener("click", () => {
           els.email.value = a.email;
           els.password.value = a.password;
@@ -827,7 +872,7 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: els.suName.value.trim(), email: els.suEmail.value.trim(),
-                               password: els.suPassword.value }),
+                               password: els.suPassword.value, business: state.business && state.business.slug }),
       });
       let data = null;
       try { data = await res.json(); } catch { /* ignore */ }
@@ -929,9 +974,39 @@
 
   // ---------- start ----------
 
+  function applyBusiness(b) {
+    state.business = b;
+    document.title = `${b.name} Support`;
+    for (const node of document.querySelectorAll("[data-business-name]")) node.textContent = b.name;
+    const brand = document.querySelector(".brand");
+    brand.href = BUSINESS_SLUG ? b.chat_path : "/";
+    brand.setAttribute("aria-label", `${b.name} Support home`);
+  }
+
+  function showNoBusiness(text) {
+    els.loginView.hidden = false;
+    document.body.classList.remove("is-loading");
+    const panel = els.signinPanel;
+    panel.replaceChildren(el("h1", "login-title", "This help page doesn't exist"), el("p", "login-text", text));
+    const p = el("p", "login-text");
+    const link = el("a", null, "set up a business");
+    link.href = "/setup";
+    p.append("Running a business? You can ", link, " and get your own help page.");
+    panel.append(p);
+  }
+
   if (narrow.matches) els.input.placeholder = "Ask a question";
   setPanel(!narrow.matches);
-  fetch(`${API}/api/v1/auth/me`)
-    .then((res) => (res.ok ? res.json().then(showChat) : showLogin()))
+  fetch(`${API}/api/v1/businesses/${BUSINESS_SLUG ? encodeURIComponent(BUSINESS_SLUG) : "default"}`)
+    .then(async (res) => {
+      if (res.status === 404) {
+        showNoBusiness(BUSINESS_SLUG ? "Check the link you were given." : "No business has been set up yet.");
+        return;
+      }
+      if (!res.ok) throw new Error("business");
+      applyBusiness(await res.json());
+      const me = await fetch(`${API}/api/v1/auth/me`);
+      if (me.ok) showChat(await me.json()); else showLogin();
+    })
     .catch(() => showLogin("Can't reach the server. Check that it's running, then reload the page."));
 })();

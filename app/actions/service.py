@@ -21,9 +21,10 @@ from sqlalchemy import func
 
 from app.actions.updates import add_update, iso, update_dicts
 from app.auth.service import EMAIL_PATTERN, AuthUser
+from app.business.service import currency_of_customer, format_money
 from app.config import get_settings
 from app.database.connection import session_scope
-from app.database.models import Customer, Order, Payment, PendingAction, utcnow_naive
+from app.database.models import STAFF_ROLES, Customer, Order, Payment, PendingAction, utcnow_naive
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ STATUS_TEXT = {
     "expired": "Expired before it was confirmed",
     "failed": "Couldn't be completed",
 }
-STAFF_DECIDES = ("staff",)   # roles allowed to approve and reject
+STAFF_DECIDES = STAFF_ROLES   # roles allowed to approve and reject (agents and owners)
 
 
 # ---------- errors ----------
@@ -75,8 +76,8 @@ class ExecutionFailed(Exception):
 
 # ---------- helpers ----------
 
-def money(amount: Optional[float]) -> str:
-    return f"${amount:,.2f}" if amount is not None else ""
+def money(amount: Optional[float], currency: str = "USD") -> str:
+    return format_money(amount, currency)
 
 
 def _lower_first(text: str) -> str:
@@ -187,9 +188,10 @@ def propose_refund(customer_id: str, thread_id: Optional[str], transaction_id: s
                 existing.reason = reason[:500]
             return _proposal(existing)
         kind = "duplicate payment" if p.status == "Duplicate" else "payment"
+        cur = currency_of_customer(s, customer_id)
         a = PendingAction(
             id=_new_id(), customer_id=customer_id, thread_id=thread_id, kind="refund", subject=txn,
-            status="awaiting_customer", summary=f"Refund {money(p.amount)} for {kind} {txn} on order {p.order_id}",
+            status="awaiting_customer", summary=f"Refund {money(p.amount, cur)} for {kind} {txn} on order {p.order_id}",
             reason=(reason or "")[:500], amount=p.amount, requires_staff=True, created_at=now,
             expires_at=now + _window(),
             payload=json.dumps({"transaction_id": txn, "payment_id": p.id, "order_id": p.order_id}),
@@ -209,7 +211,8 @@ def propose_email_change(customer_id: str, thread_id: Optional[str], new_email: 
             return {"error": "The customer's account could not be found."}
         if c.email.lower() == email:
             return {"error": "That is already the email address on this account."}
-        if s.query(Customer).filter(func.lower(Customer.email) == email, Customer.id != customer_id).first():
+        if s.query(Customer).filter(func.lower(Customer.email) == email, Customer.id != customer_id,
+                                    Customer.business_id == c.business_id).first():
             return {"error": "That email address is already used by another account. Ask for a different one."}
         existing = _open_action(s, customer_id, "update_email", "email", now)
         if existing is not None:
@@ -248,9 +251,10 @@ def propose_order_cancellation(customer_id: str, thread_id: Optional[str], order
             return _proposal(existing)
         paid = _refundable(s, o, customer_id, now)
         total = sum(p.amount for p in paid)
-        summary = f"Cancel order {oid} ({money(o.amount)})"
+        cur = currency_of_customer(s, customer_id)
+        summary = f"Cancel order {oid} ({money(o.amount, cur)})"
         if paid:
-            summary += f" and request a refund of {money(total)}"
+            summary += f" and request a refund of {money(total, cur)}"
         a = PendingAction(
             id=_new_id(), customer_id=customer_id, thread_id=thread_id, kind="cancel_order", subject=oid,
             status="awaiting_customer", summary=summary, reason=(reason or "")[:500], amount=o.amount,
@@ -332,8 +336,9 @@ def _do_refund(s, a: PendingAction, now) -> Tuple[str, str]:
     if p.status == "Refunded":
         raise ExecutionFailed(f"payment {p.transaction_id} has already been refunded.")
     p.status = "Refunded"
-    return (f"Payment {p.transaction_id} marked Refunded ({money(p.amount)}).",
-            f"Good news: your refund of {money(p.amount)} for payment {p.transaction_id} has been approved. "
+    cur = currency_of_customer(s, a.customer_id)
+    return (f"Payment {p.transaction_id} marked Refunded ({money(p.amount, cur)}).",
+            f"Good news: your refund of {money(p.amount, cur)} for payment {p.transaction_id} has been approved. "
             "It usually reaches your card within 5 to 7 business days.")
 
 
@@ -342,7 +347,8 @@ def _do_email(s, a: PendingAction, now) -> Tuple[str, str]:
     c = s.get(Customer, a.customer_id)
     if c is None:
         raise ExecutionFailed("the account could not be found.")
-    if s.query(Customer).filter(func.lower(Customer.email) == new, Customer.id != c.id).first():
+    if s.query(Customer).filter(func.lower(Customer.email) == new, Customer.id != c.id,
+                                Customer.business_id == c.business_id).first():
         raise ExecutionFailed("that email address is now used by another account.")
     old, c.email = c.email, new
     return (f"Email changed from {old} to {new}.",
@@ -358,10 +364,11 @@ def _do_cancel(s, a: PendingAction, now) -> Tuple[str, str]:
         raise ExecutionFailed(f"order {oid} is now {o.status}, so it can no longer be cancelled.")
     o.status = "Cancelled"
     refunds = []
+    cur = currency_of_customer(s, a.customer_id)
     for p in _refundable(s, o, a.customer_id, now):
         r = PendingAction(
             id=_new_id(), customer_id=a.customer_id, thread_id=a.thread_id, kind="refund", subject=p.transaction_id,
-            status="awaiting_staff", summary=f"Refund {money(p.amount)} for "
+            status="awaiting_staff", summary=f"Refund {money(p.amount, cur)} for "
                                              f"{'duplicate ' if p.status == 'Duplicate' else ''}payment "
                                              f"{p.transaction_id} on cancelled order {oid}",
             reason=f"Order {oid} was cancelled by the customer.", amount=p.amount, requires_staff=True,
@@ -374,7 +381,7 @@ def _do_cancel(s, a: PendingAction, now) -> Tuple[str, str]:
     message = f"Done: order {oid} is cancelled."
     if refunds:
         result += " Refund requests sent to billing: " + ", ".join(r.id for r in refunds) + "."
-        amounts = " and ".join(f"{money(r.amount)} for payment {r.subject}" for r in refunds)
+        amounts = " and ".join(f"{money(r.amount, cur)} for payment {r.subject}" for r in refunds)
         if len(refunds) == 1:
             message += f" A refund of {amounts} is now with our billing team for approval;"
         else:
@@ -453,7 +460,8 @@ def _load_for_staff(s, action_id: str, staff: AuthUser) -> PendingAction:
     if staff.role not in STAFF_DECIDES:
         raise ActionNotFound("Request not found.")
     a = s.get(PendingAction, action_id)
-    if a is None or not a.requires_staff:
+    # Another business's request looks exactly like a missing one.
+    if a is None or not a.requires_staff or a.business_id != staff.business_id:
         raise ActionNotFound("Request not found.")
     return a
 

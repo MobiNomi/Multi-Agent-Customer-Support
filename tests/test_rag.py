@@ -137,7 +137,7 @@ def test_real_knowledge_folder_builds():
 
 
 def test_tool_returns_sources_and_text():
-    out = search_knowledge_base.invoke({"query": "API error 401 unauthorized"})
+    out = search_knowledge_base.invoke({"query": "API error 401 unauthorized", "business_id": "BIZ-1001"})
     top = out["results"][0]
     assert top["source"] == "API guide and error codes > Error codes > 401 Unauthorized"
     assert "Authorization: Bearer" in top["text"]
@@ -145,5 +145,5 @@ def test_tool_returns_sources_and_text():
 
 
 def test_tool_with_no_match_says_not_to_guess():
-    out = search_knowledge_base.invoke({"query": "zzzqqq"})
+    out = search_knowledge_base.invoke({"query": "zzzqqq", "business_id": "BIZ-1001"})
     assert out["results"] == [] and "Do not guess" in out["note"]

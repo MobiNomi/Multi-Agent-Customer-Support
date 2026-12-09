@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from app import config
@@ -8,10 +10,16 @@ from app.rag.knowledge_base import get_knowledge_base
 from tests.fakes import FakeLLM
 
 
+# Run the whole suite on Postgres instead of SQLite:
+#   TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/support_test pytest
+# Every test drops and re-creates the tables in that database, so never point it at real data.
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
+
+
 @pytest.fixture(autouse=True)
 def isolated_db(tmp_path, monkeypatch):
-    """Every test gets its own seeded SQLite file and no real API key."""
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'test.db'}")
+    """Every test gets its own freshly seeded database (a new SQLite file by default) and no real API key."""
+    monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL or f"sqlite:///{tmp_path / 'test.db'}")
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.setenv("AUTH_SECRET", "test-secret-" + "x" * 40)
     monkeypatch.setenv("DEMO_MODE", "true")

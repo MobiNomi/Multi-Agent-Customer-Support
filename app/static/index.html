@@ -3,20 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AcmeCloud Support</title>
+  <title>{{BUSINESS_NAME}} Support</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232346D8'/%3E%3Crect x='7' y='8' width='4.5' height='16' rx='1.5' fill='white'/%3E%3Crect x='13.75' y='8' width='4.5' height='11' rx='1.5' fill='white'/%3E%3Crect x='20.5' y='8' width='4.5' height='7' rx='1.5' fill='white'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=1.8.0">
+  <link rel="stylesheet" href="/static/styles.css?v=2.0.0">
 </head>
 <body class="panel-open is-loading">
   <header class="topbar">
-    <a class="brand" href="/" aria-label="AcmeCloud Support home">
+    <a class="brand" href="/" aria-label="{{BUSINESS_NAME}} Support home">
       <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
         <rect width="32" height="32" rx="7" fill="currentColor"/>
         <rect x="7" y="8" width="4.5" height="16" rx="1.5" fill="#fff"/>
         <rect x="13.75" y="8" width="4.5" height="11" rx="1.5" fill="#fff"/>
         <rect x="20.5" y="8" width="4.5" height="7" rx="1.5" fill="#fff"/>
       </svg>
-      <span class="brand-name">AcmeCloud</span>
+      <span class="brand-name" data-business-name>{{BUSINESS_NAME}}</span>
       <span class="brand-sub">Support</span>
     </a>
     <div class="topbar-actions" id="chat-actions" hidden>
@@ -30,7 +30,7 @@
   <main id="login-view" class="login" hidden>
     <div class="login-inner" id="signin-panel">
       <h1 class="login-title">Sign in to get help</h1>
-      <p class="login-text">Use the email address on your AcmeCloud account.</p>
+      <p class="login-text">Use the email address on your <span data-business-name>{{BUSINESS_NAME}}</span> account.</p>
       <p id="login-notice" class="login-notice" role="status" hidden></p>
       <form id="login-form" class="login-form" novalidate>
         <label for="email">Email</label>
@@ -42,12 +42,12 @@
         <p id="login-error" class="form-error" role="alert" hidden></p>
         <button id="login-submit" class="btn-primary" type="submit">Sign in</button>
       </form>
-      <p class="switch-line" id="to-signup-line" hidden>New to AcmeCloud? <button id="to-signup" class="link-button" type="button">Create an account</button></p>
+      <p class="switch-line" id="to-signup-line" hidden>New to <span data-business-name>{{BUSINESS_NAME}}</span>? <button id="to-signup" class="link-button" type="button">Create an account</button></p>
       <section id="demo-accounts" class="demo-accounts" aria-labelledby="demo-title" hidden>
         <h2 id="demo-title">Demo accounts</h2>
         <p class="demo-text">Both use the password <code id="demo-password"></code>.</p>
         <div id="demo-list" class="demo-list"></div>
-        <p class="demo-text demo-staff" id="demo-staff" hidden>Support staff sign in on the <a href="/staff">staff console</a>.</p>
+        <p class="demo-text demo-staff" id="demo-staff" hidden>Support teams sign in on the <a href="/staff">staff console</a>; owners set up their business at <a href="/setup">/setup</a>.</p>
       </section>
     </div>
 
@@ -99,6 +99,6 @@
     </aside>
   </main>
 
-  <script src="/static/app.js?v=1.8.0" defer></script>
+  <script src="/static/app.js?v=2.0.0" defer></script>
 </body>
 </html>

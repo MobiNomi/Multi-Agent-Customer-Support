@@ -44,7 +44,7 @@ def test_sign_in_sets_secure_session_cookie(anon):
     assert res.status_code == 200
     body = res.json()
     assert body["customer"] == {"id": "CUS-1001", "name": "Ali Khan", "email": "ali@example.com",
-                                "plan": "Pro", "orders": ["ORD-1034"]}
+                                "plan": "Pro", "orders": ["ORD-1034"], "business": ACME_BRIEF}
     assert body["token_type"] == "bearer" and body["access_token"]
     cookie = res.headers["set-cookie"].lower()
     assert "acme_session=" in cookie and "httponly" in cookie and "samesite=lax" in cookie
@@ -173,11 +173,15 @@ def test_old_database_gets_login_columns(tmp_path):
         conn.execute(text("INSERT INTO customers VALUES ('CUS-1','A','a@example.com','Pro',NULL)"))
     added = ensure_schema(engine)
     assert set(added) == {f"customers.{c}" for c in ("password_hash", "role", "failed_logins", "locked_until",
-                                                    "last_login_at", "token_version")}
+                                                    "last_login_at", "token_version", "business_id",
+                                                    "disabled_at")}
     assert ensure_schema(engine) == []          # running again changes nothing
     with engine.connect() as conn:
         row = conn.execute(text("SELECT role, failed_logins, token_version FROM customers")).one()
     assert tuple(row) == ("customer", 0, 0)
+    with engine.connect() as conn:   # the old data now belongs to the legacy business, waiting for its documents
+        assert conn.execute(text("SELECT business_id FROM customers")).scalar() == "BIZ-1001"
+        assert tuple(conn.execute(text("SELECT slug, knowledge_version FROM businesses")).one()) == ("acmecloud", -1)
 
 
 def test_demo_accounts_get_passwords_when_missing():
@@ -190,6 +194,11 @@ def test_demo_accounts_get_passwords_when_missing():
 
 # ---------- registration ----------
 
+# Customer IDs are numbered across all businesses; the demo store's Fatima is CUS-2001.
+NEW_ID = "CUS-2002"
+ACME_BRIEF = {"slug": "acmecloud", "name": "AcmeCloud", "bot_name": "Acme Assistant", "currency": "USD"}
+
+
 def register(client, name="Ayesha Malik", email="ayesha@gmail.com", password="my-strong-pass"):
     return client.post("/api/v1/auth/register", json={"name": name, "email": email, "password": password})
 
@@ -197,16 +206,16 @@ def register(client, name="Ayesha Malik", email="ayesha@gmail.com", password="my
 def test_register_creates_signed_in_free_customer(anon):
     res = register(anon, name="  Ayesha   Malik ", email=" Ayesha@Gmail.COM ")
     assert res.status_code == 201
-    assert res.json()["customer"] == {"id": "CUS-1003", "name": "Ayesha Malik", "email": "ayesha@gmail.com",
-                                      "plan": "Free", "orders": []}
+    assert res.json()["customer"] == {"id": NEW_ID, "name": "Ayesha Malik", "email": "ayesha@gmail.com",
+                                      "plan": "Free", "orders": [], "business": ACME_BRIEF}
     assert "acme_session=" in res.headers["set-cookie"]
-    assert anon.get("/api/v1/auth/me").json()["id"] == "CUS-1003"
+    assert anon.get("/api/v1/auth/me").json()["id"] == NEW_ID
 
 
 def test_password_is_stored_only_as_a_hash(anon):
     register(anon)
     with session_scope() as s:
-        stored = s.get(Customer, "CUS-1003").password_hash
+        stored = s.get(Customer, NEW_ID).password_hash
     assert stored.startswith("$argon2") and "my-strong-pass" not in stored
 
 
@@ -220,7 +229,7 @@ def test_registered_customer_can_sign_in_later(anon):
 def test_customer_ids_go_up(anon):
     register(anon)
     second = register(anon, name="Bilal", email="bilal@gmail.com")
-    assert second.json()["customer"]["id"] == "CUS-1004"
+    assert second.json()["customer"]["id"] == "CUS-2003"
 
 
 @pytest.mark.parametrize("email", ["ayesha@gmail.com", "AYESHA@gmail.com", "ali@example.com"])
@@ -260,7 +269,7 @@ def test_registration_can_be_turned_off(anon, monkeypatch):
     monkeypatch.setenv("REGISTRATION_ENABLED", "false")
     config.get_settings.cache_clear()
     assert register(anon).status_code == 403
-    assert anon.get("/api/v1/auth/options").json() == {"registration_enabled": False}
+    assert anon.get("/api/v1/auth/options").json() == {"registration_enabled": False, "business_signup_enabled": True}
 
 
 def test_new_customer_only_sees_their_own_data(anon, fake_llm):
@@ -272,6 +281,6 @@ def test_new_customer_only_sees_their_own_data(anon, fake_llm):
         AIMessage(content="I couldn't find that order on your account."),
     ]
     data = anon.post("/api/v1/chat", json={"message": "billing: payments for ORD-1034"}).json()
-    state = app.state.graph.get_state({"configurable": {"thread_id": f"CUS-1003:{data['session_id']}"}}).values
+    state = app.state.graph.get_state({"configurable": {"thread_id": f"{NEW_ID}:{data['session_id']}"}}).values
     result = next(m for m in state["messages"] if isinstance(m, ToolMessage)).content
     assert "not found on this account" in result

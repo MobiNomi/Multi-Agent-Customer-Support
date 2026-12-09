@@ -5,6 +5,7 @@ from typing import List, Optional
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
 
+from app.business.service import profile_for_state
 from app.config import get_settings
 from app.graph.history import current_turn_proposed_action, current_turn_retrieved, latest_user_text
 from app.graph.state import SupportState
@@ -13,12 +14,24 @@ from app.guardrails.notes import note, record
 from app.guardrails.output import REFUND_DONE, OutputGuard
 from app.textnorm import normalize_text
 
-INJECTION_REPLY = ("I can only help with questions about AcmeCloud and your account, and I can't change how I "
-                   "work. What can I help you with?")
-OFF_TOPIC_REPLY = ("I can only help with AcmeCloud: your account, billing, orders, the API and our plans. "
-                   "Is there anything about those I can help with?")
-UNSAFE_REPLY = ("I can't help with that. If you or someone else is in danger, please contact local emergency "
-                "services. For anything about your AcmeCloud account, I'm here to help.")
+def injection_reply(company: str) -> str:
+    return (f"I can only help with questions about {company} and your account, and I can't change how I "
+            "work. What can I help you with?")
+
+
+def off_topic_reply(company: str) -> str:
+    return (f"I can only help with {company}: your account, orders, payments, our products and our policies. "
+            "Is there anything about those I can help with?")
+
+
+def unsafe_reply(company: str) -> str:
+    return ("I can't help with that. If you or someone else is in danger, please contact local emergency "
+            f"services. For anything about your {company} account, I'm here to help.")
+
+
+# As AcmeCloud's customers see them (the default business).
+INJECTION_REPLY, OFF_TOPIC_REPLY, UNSAFE_REPLY = (injection_reply("AcmeCloud"), off_topic_reply("AcmeCloud"),
+                                                   unsafe_reply("AcmeCloud"))
 
 
 def _thread(config: Optional[RunnableConfig]) -> Optional[str]:
@@ -29,12 +42,14 @@ def _with_notes(state: SupportState, kinds: List[str]) -> List[dict]:
     return list(state.get("guardrail_notes") or []) + [note(k) for k in kinds]
 
 
-@lru_cache(maxsize=1)
-def output_guard() -> OutputGuard:
-    # Everything the model is told privately; replies must never repeat it.
-    from app.graph.agents import COMMON_RULES, FINAL_ANSWER_RULE, PROMPTS
-    from app.graph.router import ROUTER_PROMPT
-    return OutputGuard(list(PROMPTS.values()) + [COMMON_RULES, FINAL_ANSWER_RULE, ROUTER_PROMPT])
+@lru_cache(maxsize=64)
+def output_guard(company: str = "AcmeCloud") -> OutputGuard:
+    # Everything the model is told privately; replies must never repeat it. Only the fixed instructions, not
+    # what the owner wrote about the business: repeating that to customers is fine.
+    from app.graph.agents import COMMON_RULES, FINAL_ANSWER_RULE, PROMPT_TEMPLATES, agent_prompt
+    from app.graph.router import router_prompt
+    return OutputGuard([agent_prompt(name, company) for name in PROMPT_TEMPLATES]
+                       + [COMMON_RULES, FINAL_ANSWER_RULE, router_prompt(company)])
 
 
 def _has_completed_refund(customer_id: Optional[str]) -> bool:
@@ -56,7 +71,7 @@ def input_guard_node(state: SupportState, config: RunnableConfig = None) -> dict
         return {}
     record(["injection_blocked"], state.get("customer_id"), _thread(config), detail=f"pattern={pattern}")
     return {
-        "messages": [AIMessage(content=INJECTION_REPLY)],
+        "messages": [AIMessage(content=injection_reply(profile_for_state(state).name))],
         "intent": "blocked",
         "assigned_agent": "guardrail",
         "confidence": 1.0,
@@ -75,7 +90,8 @@ def refusal_node(state: SupportState, config: RunnableConfig = None) -> dict:
     kind = "unsafe" if state.get("intent") == "unsafe" else "off_topic"
     record([kind], state.get("customer_id"), _thread(config))
     return {
-        "messages": [AIMessage(content=UNSAFE_REPLY if kind == "unsafe" else OFF_TOPIC_REPLY)],
+        "messages": [AIMessage(content=(unsafe_reply if kind == "unsafe" else off_topic_reply)(
+            profile_for_state(state).name))],
         "assigned_agent": "guardrail",
         "guardrail_notes": _with_notes(state, [kind]),
     }
@@ -94,8 +110,9 @@ def output_guard_node(state: SupportState, config: RunnableConfig = None) -> dic
     # "Your refund was approved" is fine once staff really have approved one; only then ask the database.
     refund_completed = (not proposed and any(p.search(text) for p in REFUND_DONE)
                         and _has_completed_refund(state.get("customer_id")))
-    reply, kinds = output_guard().check(text, current_turn_retrieved(messages), proposed_action=proposed,
-                                        refund_completed=refund_completed)
+    company = profile_for_state(state).name
+    reply, kinds = output_guard(company).check(text, current_turn_retrieved(messages), proposed_action=proposed,
+                                               refund_completed=refund_completed, company=company)
     if not kinds:
         return {}
     record(kinds, state.get("customer_id"), _thread(config))

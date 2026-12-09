@@ -179,7 +179,7 @@ def test_refund_proposed_confirmed_approved_and_seen_by_customer(client, fake_ll
     fake_llm.agent_replies = [AIMessage(content="Yes, your refund for TXN-8922 has been approved.")]
     nxt = client.post("/api/v1/chat", json={"message": "did my refund go through?", "session_id": sid}).json()
     seen = " ".join(str(m.content) for m in fake_llm.calls[-1])
-    assert "[Update from Hina Raza of the AcmeCloud support team]" in seen and "has been approved" in seen
+    assert "[Update from Hina Raza of the support team]" in seen and "has been approved" in seen
     # ...and because staff really approved one, saying so is not rewritten.
     assert nxt["response"] == "Yes, your refund for TXN-8922 has been approved."
     history = client.get(f"/api/v1/sessions/{sid}/messages").json()["messages"]
@@ -395,8 +395,9 @@ def test_staff_and_customers_are_kept_apart(anon):
     # Staff can't use the customer sign-in, customers can't use the staff sign-in.
     res = anon.post("/api/v1/auth/login", json={"email": STAFF, "password": DEMO_PASSWORD})
     assert res.status_code == 403 and "/staff" in res.json()["detail"]
+    # Staff sign-in only looks at team accounts, so a customer's email is just "incorrect" (nothing revealed).
     res = anon.post("/api/v1/staff/login", json={"email": ALI, "password": DEMO_PASSWORD})
-    assert res.status_code == 403
+    assert res.status_code == 401
     assert anon.post("/api/v1/staff/login", json={"email": STAFF, "password": "wrong"}).status_code == 401
 
     # A staff token used as a Bearer token on customer endpoints, and a customer token on staff endpoints.
@@ -427,7 +428,7 @@ def test_old_database_gets_ticket_columns_and_demo_staff(tmp_path, monkeypatch):
     with engine.begin() as conn:
         conn.execute(text("CREATE TABLE tickets (id VARCHAR PRIMARY KEY, customer_id VARCHAR, category VARCHAR, "
                           "priority VARCHAR, status VARCHAR, description VARCHAR, created_at DATETIME)"))
-    assert set(ensure_schema(engine)) == {"tickets.thread_id", "tickets.closed_at"}
+    assert set(ensure_schema(engine)) == {"tickets.thread_id", "tickets.closed_at", "tickets.business_id"}
     assert {"thread_id", "closed_at"} <= {c["name"] for c in inspect(engine).get_columns("tickets")}
 
     with session_scope() as s:   # the test database: remove the staff member, as in a pre-console database
@@ -441,7 +442,7 @@ def test_create_staff_script_makes_a_console_account(anon, capsys, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["create_staff", "Omar@AcmeCloud.example", "Omar Sheikh", "--generate"])
     assert create_staff.main() == 0
     out = capsys.readouterr().out
-    assert "STF-1002" in out
+    assert "STF-1003" in out and "AcmeCloud" in out and "support agent" in out
     password = out.strip().splitlines()[-1].split("Password: ")[1]
     staff_sign_in(anon, "omar@acmecloud.example", password)
     monkeypatch.setattr(sys, "argv", ["create_staff", "omar@acmecloud.example", "Omar", "--generate"])

@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from app.auth.passwords import MIN_PASSWORD_LENGTH, burn_verify_time, hash_password, verify_password
 from app.config import get_settings
 from app.database.connection import session_scope
-from app.database.models import Customer
+from app.database.models import STAFF_ROLES, Customer
 
 
 @dataclass(frozen=True)
@@ -20,8 +20,20 @@ class AuthUser:
     name: str
     email: str
     plan: str
-    role: str
+    role: str                     # customer, staff (support agent) or owner
     orders: List[str] = field(default_factory=list)
+    business_id: Optional[str] = None
+    business_slug: Optional[str] = None
+    business_name: Optional[str] = None
+    currency: str = "USD"
+
+    @property
+    def is_staff(self) -> bool:
+        return self.role in STAFF_ROLES
+
+    @property
+    def is_owner(self) -> bool:
+        return self.role == "owner"
 
 
 class LoginFailed(Exception):
@@ -43,22 +55,40 @@ def _now() -> datetime:
 
 
 def _to_user(c: Customer) -> AuthUser:
+    b = c.business
     return AuthUser(id=c.id, name=c.name, email=c.email, plan=c.plan, role=c.role or "customer",
-                    orders=[o.id for o in c.orders])
+                    orders=[o.id for o in c.orders], business_id=c.business_id,
+                    business_slug=b.slug if b else None, business_name=b.name if b else None,
+                    currency=(b.currency if b else None) or "USD")
 
 
-def _find_by_email(session, email: str) -> Optional[Customer]:
-    return session.query(Customer).filter(func.lower(Customer.email) == email.strip().lower()).first()
+def _find_by_email(session, email: str, business_id: Optional[str] = None, staff: bool = False) -> Optional[Customer]:
+    """An account by email. Staff emails are unique across all businesses, so staff sign in with just their
+    email; customer emails are unique within one business, so customers sign in to a given business."""
+    q = session.query(Customer).filter(func.lower(Customer.email) == email.strip().lower())
+    if staff:
+        q = q.filter(Customer.role.in_(STAFF_ROLES))
+    else:
+        q = q.filter(Customer.business_id == business_id)
+    return q.first()
 
 
-def authenticate(email: str, password: str) -> Tuple[AuthUser, int]:
-    """Return (customer, token_version) or raise LoginFailed / AccountLocked."""
+def staff_email_in_use(session, email: str) -> bool:
+    return _find_by_email(session, email, staff=True) is not None
+
+
+def authenticate(email: str, password: str, business_id: Optional[str] = None,
+                 staff: bool = False) -> Tuple[AuthUser, int]:
+    """Return (account, token_version) or raise LoginFailed / AccountLocked.
+
+    Customers sign in to one business (`business_id`); staff (`staff=True`) sign in with email alone.
+    """
     s = get_settings()
     outcome, user, version, retry_after = "failed", None, 0, 0
 
     with session_scope() as session:
-        customer = _find_by_email(session, email)
-        if customer is None or not customer.password_hash:
+        customer = _find_by_email(session, email, business_id=business_id, staff=staff)
+        if customer is None or not customer.password_hash or customer.disabled_at is not None:
             burn_verify_time(password)
         else:
             now = _now()
@@ -87,19 +117,29 @@ def user_for_token(claims: dict) -> Optional[AuthUser]:
     """The customer a valid token belongs to, or None if they no longer exist or the token was revoked."""
     with session_scope() as session:
         customer = session.get(Customer, claims.get("sub"))
-        if customer is None or (customer.token_version or 0) != claims.get("ver"):
+        if customer is None or (customer.token_version or 0) != claims.get("ver") or customer.disabled_at:
             return None
         return _to_user(customer)
 
 
-def set_password(email: str, new_password: str) -> str:
-    """Give a customer a new password. Signs them out everywhere. Returns the customer ID."""
+def set_password(email: str, new_password: str, business_id: Optional[str] = None) -> str:
+    """Give an account a new password. Signs them out everywhere. Returns the account ID.
+
+    Without `business_id` the email must belong to exactly one account (a staff account, or a customer of
+    only one business).
+    """
     if len(new_password) < MIN_PASSWORD_LENGTH:
         raise ValueError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters.")
     with session_scope() as session:
-        customer = _find_by_email(session, email)
+        if business_id:
+            customer = _find_by_email(session, email, business_id=business_id)
+        else:
+            matches = session.query(Customer).filter(func.lower(Customer.email) == email.strip().lower()).all()
+            if len(matches) > 1:
+                raise LookupError(f"{email} has accounts with {len(matches)} businesses. Say which one with --business.")
+            customer = matches[0] if matches else None
         if customer is None:
-            raise LookupError(f"No customer with email {email}")
+            raise LookupError(f"No account with email {email}")
         customer.password_hash = hash_password(new_password)
         customer.token_version = (customer.token_version or 0) + 1
         customer.failed_logins = 0
@@ -140,44 +180,54 @@ def _next_customer_id(session) -> str:
     return f"CUS-{max(numbers, default=1000) + 1}"
 
 
-def register_customer(name: str, email: str, password: str) -> Tuple[AuthUser, int]:
-    """Create a customer who can sign in straight away. Raises ValueError or EmailTaken."""
+def register_customer(name: str, email: str, password: str, business_id: str) -> Tuple[AuthUser, int]:
+    """Create a customer of `business_id` who can sign in straight away. Raises ValueError or EmailTaken."""
     name, email = validate_registration(name, email, password)
     password_hash = hash_password(password)
     for _ in range(3):  # two sign-ups at the same moment can pick the same ID; try again
         try:
             with session_scope() as session:
-                if _find_by_email(session, email) is not None:
+                if _find_by_email(session, email, business_id=business_id) is not None:
                     raise EmailTaken()
-                customer = Customer(id=_next_customer_id(session), name=name, email=email,
-                                    plan=NEW_CUSTOMER_PLAN, password_hash=password_hash,
+                customer = Customer(id=_next_customer_id(session), business_id=business_id, name=name,
+                                    email=email, plan=NEW_CUSTOMER_PLAN, password_hash=password_hash,
                                     role="customer", last_login_at=_now())
                 session.add(customer)
                 session.flush()
                 return _to_user(customer), 0
         except IntegrityError:
             with session_scope() as session:   # the email index caught a duplicate sign-up
-                if _find_by_email(session, email) is not None:
+                if _find_by_email(session, email, business_id=business_id) is not None:
                     raise EmailTaken()
     raise RuntimeError("Could not create the account. Try again.")
 
 
 # ---------- staff accounts ----------
 
-def _next_staff_id(session) -> str:
+def next_staff_id(session) -> str:
     numbers = [int(sid[4:]) for (sid,) in session.query(Customer.id).filter(Customer.id.like("STF-%"))
                if sid[4:].isdigit()]
     return f"STF-{max(numbers, default=1000) + 1}"
 
 
-def create_staff(name: str, email: str, password: str) -> str:
-    """Create a staff account for the console at /staff. Returns its ID. Raises ValueError or EmailTaken."""
+_next_staff_id = next_staff_id
+
+
+def create_staff(name: str, email: str, password: str, business_id: str, role: str = "staff") -> str:
+    """Create a team account for the console at /staff. Returns its ID. Raises ValueError or EmailTaken.
+
+    role "staff" = support agent (approves refunds, answers tickets); "owner" can also change the setup.
+    """
+    if role not in STAFF_ROLES:
+        raise ValueError(f"Role must be one of: {', '.join(STAFF_ROLES)}.")
     name, email = validate_registration(name, email, password)
     password_hash = hash_password(password)
     with session_scope() as session:
-        if _find_by_email(session, email) is not None:
+        # Staff sign in with email alone, so a staff email can't be used by any other team account, and not
+        # by a customer of the same business either.
+        if staff_email_in_use(session, email) or _find_by_email(session, email, business_id=business_id):
             raise EmailTaken()
-        staff_id = _next_staff_id(session)
-        session.add(Customer(id=staff_id, name=name, email=email, plan="Staff", role="staff",
-                             password_hash=password_hash))
+        staff_id = next_staff_id(session)
+        session.add(Customer(id=staff_id, business_id=business_id, name=name, email=email, plan="Staff",
+                             role=role, password_hash=password_hash))
         return staff_id

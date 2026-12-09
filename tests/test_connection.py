@@ -25,7 +25,7 @@ def test_check_db_reports_healthy():
 
 def test_session_scope_commits():
     with connection.session_scope() as s:
-        s.add(Customer(id="CUS-2000", name="New", email="new@example.com"))
+        s.add(Customer(id="CUS-2000", business_id="BIZ-1001", name="New", email="new@example.com"))
     with connection.session_scope() as s:
         assert s.get(Customer, "CUS-2000") is not None
 
@@ -33,7 +33,7 @@ def test_session_scope_commits():
 def test_session_scope_rolls_back_on_error():
     with pytest.raises(RuntimeError):
         with connection.session_scope() as s:
-            s.add(Customer(id="CUS-3000", name="Ghost", email="ghost@example.com"))
+            s.add(Customer(id="CUS-3000", business_id="BIZ-1001", name="Ghost", email="ghost@example.com"))
             s.flush()
             raise RuntimeError("boom")
     with connection.session_scope() as s:

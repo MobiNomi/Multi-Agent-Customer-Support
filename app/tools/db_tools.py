@@ -54,6 +54,7 @@ def get_customer_details(customer_id: Annotated[str, InjectedToolArg]) -> Dict[s
             "name": customer.name,
             "email": customer.email,
             "plan": customer.plan,
+            "currency": customer.business.currency if customer.business else "USD",
             "orders": [{"order_id": o.id, "amount": o.amount, "status": o.status} for o in customer.orders],
             "tickets": [{"ticket_id": t.id, "category": t.category, "status": t.status} for t in customer.tickets],
         }
@@ -72,6 +73,7 @@ def get_order_payments(order_id: str, customer_id: Annotated[str, InjectedToolAr
             "order_id": order.id,
             "order_status": order.status,
             "total_order_amount": order.amount,
+            "currency": order.customer.business.currency if order.customer.business else "USD",
             "payment_records_count": len(payments),
             "payments": [
                 {

@@ -24,6 +24,23 @@ def _bool(value: str | None, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def normalize_database_url(url: str) -> str:
+    """Accept the usual Postgres URL spellings and use the psycopg 3 driver this project installs.
+
+    postgres://... and postgresql://... (what Render, Railway, Supabase and Neon hand out) become
+    postgresql+psycopg://...; SQLite and URLs that already name a driver are left alone.
+    """
+    url = (url or "").strip()
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
+
+
+def is_postgres(url: str) -> bool:
+    return url.startswith("postgresql")
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str
@@ -54,16 +71,22 @@ class Settings:
     chat_messages_per_minute: int
     max_tickets_per_hour: int
     action_confirm_minutes: int
+    business_signup_enabled: bool
+    business_signups_per_hour: int
+    memory_database_url: Optional[str]
     cors_origins: tuple
 
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
+    database_url = normalize_database_url(os.getenv("DATABASE_URL") or f"sqlite:///{DEFAULT_SQLITE_PATH}")
+    # With Postgres, conversations are saved in Postgres too unless MEMORY_BACKEND says otherwise.
+    memory_backend = (os.getenv("MEMORY_BACKEND") or ("postgres" if is_postgres(database_url) else "sqlite"))
     return Settings(
-        database_url=os.getenv("DATABASE_URL", f"sqlite:///{DEFAULT_SQLITE_PATH}"),
+        database_url=database_url,
         sql_echo=_bool(os.getenv("SQL_ECHO"), False),
         seed_demo_data=_bool(os.getenv("SEED_DEMO_DATA"), True),
-        memory_backend=os.getenv("MEMORY_BACKEND", "sqlite").strip().lower(),
+        memory_backend=memory_backend.strip().lower(),
         memory_db_path=Path(os.getenv("MEMORY_DB_PATH") or DEFAULT_MEMORY_PATH),
         groq_api_key=os.getenv("GROQ_API_KEY") or None,
         llm_model=os.getenv("LLM_MODEL", "openai/gpt-oss-20b"),
@@ -88,5 +111,8 @@ def get_settings() -> Settings:
         chat_messages_per_minute=int(os.getenv("CHAT_MESSAGES_PER_MINUTE", "10")),
         max_tickets_per_hour=int(os.getenv("MAX_TICKETS_PER_HOUR", "3")),
         action_confirm_minutes=int(os.getenv("ACTION_CONFIRM_MINUTES", "30")),
+        business_signup_enabled=_bool(os.getenv("BUSINESS_SIGNUP_ENABLED"), True),
+        business_signups_per_hour=int(os.getenv("BUSINESS_SIGNUPS_PER_HOUR", "3")),
+        memory_database_url=os.getenv("MEMORY_DATABASE_URL") or None,
         cors_origins=tuple(o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()),
     )

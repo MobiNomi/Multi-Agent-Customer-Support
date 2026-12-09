@@ -1,5 +1,6 @@
 from langchain_core.messages import AIMessage, SystemMessage
 
+from app.business.service import TONES, BusinessProfile, profile_for_state
 from app.config import get_settings
 from app.graph.history import current_turn_tool_rounds, history_for_llm
 from app.graph.state import SupportState
@@ -34,9 +35,11 @@ COMMON_RULES = (
     "- Keep replies short, friendly and specific."
 )
 
-PROMPTS = {
+# {company} is filled with the business's name. Kept free of anything the owner writes, so the output guard
+# can treat these exact texts as private (see app/guardrails/nodes.py).
+PROMPT_TEMPLATES = {
     "billing_agent": (
-        "You are the Billing Support Agent for AcmeCloud. You handle charges, duplicate charges, refunds, "
+        "You are the Billing Support Agent for {company}. You handle charges, duplicate charges, refunds, "
         "invoices, plan changes and orders.\n"
         "Check the customer's records with the account tools before stating any fact about their payments. "
         "If they give an order ID, call get_order_payments for it. Look up the relevant policy with "
@@ -49,21 +52,42 @@ PROMPTS = {
         "money yourself, so never say money has been returned."
     ),
     "technical_agent": (
-        "You are the Technical Support Specialist for AcmeCloud. You handle bugs, API errors, login, sync, "
-        "performance and automation problems.\n"
+        "You are the Technical Support Specialist for {company}. You handle bugs, website, app and API errors, "
+        "login, sync, performance and automation problems.\n"
         "Search the knowledge base for the matching troubleshooting guide or error code and give its steps as "
         "a short numbered list. If the problem needs engineering (an outage, data loss, a repeating error) or "
         "the documented steps did not help, open a Technical ticket and give the ticket ID. If the customer "
         "wants to sign in with a different email address, call update_email."
     ),
     "general_agent": (
-        "You are the General Customer Support Agent for AcmeCloud. You answer questions about the company, "
-        "plans, features, accounts, security and privacy, and you handle greetings and small talk.\n"
-        "Greetings and thanks need no search. For anything about AcmeCloud, search first. If the customer "
+        "You are the General Customer Support Agent for {company}. You answer questions about the company, "
+        "its products, plans, delivery, returns, accounts, security and privacy, and you handle greetings and "
+        "small talk.\n"
+        "Greetings and thanks need no search. For anything about {company}, search first. If the customer "
         "wants to change the email address they sign in with, call update_email. For questions about their "
         "earlier requests (refunds, changes), call get_my_requests."
     ),
 }
+
+
+def agent_prompt(agent_name: str, company: str) -> str:
+    return PROMPT_TEMPLATES[agent_name].format(company=company)
+
+
+# The prompts as AcmeCloud's assistant sees them (used by tests and the output guard's defaults).
+PROMPTS = {name: agent_prompt(name, "AcmeCloud") for name in PROMPT_TEMPLATES}
+
+
+def business_context(profile: BusinessProfile) -> str:
+    """What the assistant knows about the business it works for, set by the owner in the setup panel."""
+    lines = [f"You answer {profile.name}'s customers as \"{profile.bot_name}\"."]
+    if profile.about:
+        lines.append(f"About {profile.name}: {profile.about}")
+    lines.append(f"Tone: {TONES.get(profile.tone, TONES['friendly'])}")
+    lines.append(f"Money amounts on this account are in {profile.currency}.")
+    if profile.support_email:
+        lines.append(f"Customers can also email {profile.support_email}.")
+    return "\n".join(lines)
 
 
 FINAL_ANSWER_RULE = (
@@ -82,7 +106,8 @@ def _run_agent(agent_name: str, state: SupportState) -> dict:
     tools = AGENT_TOOLS[agent_name]
     llm = get_llm().bind_tools(tools, tool_choice="none") if out_of_tools else get_llm().bind_tools(tools)
 
-    system_text = (f"{PROMPTS[agent_name]}\n\n{COMMON_RULES}\n"
+    profile = profile_for_state(state)
+    system_text = (f"{agent_prompt(agent_name, profile.name)}\n\n{business_context(profile)}\n\n{COMMON_RULES}\n"
                    f"Current customer ID: {state.get('customer_id', 'unknown')}.")
     if out_of_tools:
         system_text += f"\n\n{FINAL_ANSWER_RULE}"
