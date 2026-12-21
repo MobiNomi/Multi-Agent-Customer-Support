@@ -10,7 +10,7 @@ It includes a working chat website with customer accounts, a staff console where
 ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-multi--agent-1C3C3C)
 ![Groq](https://img.shields.io/badge/LLM-Groq-F55036)
-![Tests](https://img.shields.io/badge/tests-239-2EA44F)
+![Tests](https://img.shields.io/badge/tests-240-2EA44F)
 ![Postgres](https://img.shields.io/badge/DB-SQLite%20%7C%20Postgres-336791?logo=postgresql&logoColor=white)
 
 ![Chat page with a Technical desk reply and the "Behind this reply" panel](docs/chat-page.png)
@@ -75,7 +75,7 @@ Main features:
 | Loop protection | Agents get a limited number of tool rounds per message and can't repeat identical calls. |
 | Measured retrieval | A set of 38 customer questions scores the search quality, and a test fails if it gets worse. |
 | SQLite or Postgres | SQLite out of the box; set `DATABASE_URL` to Postgres and both the business data and the conversations move there. The whole test suite also runs on Postgres. |
-| Offline tests | 231 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
+| Offline tests | 232 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
 
 ---
 
@@ -480,7 +480,7 @@ Send the returned `session_id` with the next message to continue the same conver
 | 410 | The request expired before it was confirmed |
 | 422 | Invalid request (for example, an empty message, a weak password, a badly formed email, or a rejection without a reason) |
 | 429 | Too many wrong passwords (account locked for a while), too many sign-ups from one network, or messages sent too quickly |
-| 503 | `GROQ_API_KEY` is not set |
+| 503 | `GROQ_API_KEY` is not set, or the AI provider is busy or unreachable. The reply says so in plain words and has a `Retry-After` header with the seconds to wait |
 
 ---
 
@@ -630,7 +630,7 @@ See [Limitations and roadmap](#limitations-and-roadmap) for what is not covered 
 ## Testing
 
 ```bash
-pytest              # 231 offline tests with a fake model: no API key or network needed
+pytest              # 232 offline tests with a fake model: no API key or network needed
 pytest -m live      # 6 tests against the real Groq model (needs GROQ_API_KEY)
 
 # The same suite on Postgres (every test drops and re-creates the tables: use an empty test database)
@@ -814,6 +814,7 @@ Current limitations:
 - **Business sign-up isn't verified.** Anyone can create a business (rate-limited); there's no email confirmation or plan/billing for businesses.
 - **No store connection yet.** Orders and payments are in this app's database; there's no Shopify or WooCommerce sync.
 - **Email changes aren't verified.** The new address gets no confirmation email before it becomes the sign-in email.
+- **Groq's free tier is small.** It allows about 8,000 tokens a minute, roughly two to four chat messages. When it runs out, customers get a polite "try again in a minute" (status `503`), not an error page. Busy businesses need Groq's paid tier.
 - **Payments are simulated.** Approving a refund marks the payment `Refunded` in the database; no payment provider is called.
 - **Small demo dataset:** two demo businesses, three customers and two owners.
 

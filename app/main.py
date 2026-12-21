@@ -39,7 +39,7 @@ from app.graph.workflow import build_support_graph
 from app.guardrails.notes import notes as guardrail_notes
 from app.guardrails.notes import record as record_guardrails
 from app.guardrails.sensitive import mask_sensitive
-from app.llm import LLMNotConfiguredError
+from app.llm import LLMNotConfiguredError, model_unavailable
 from app.memory import open_checkpointer
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s - %(message)s")
@@ -373,7 +373,12 @@ def chat_endpoint(request: ChatRequest, user: AuthUser = Depends(get_current_cus
             session_id=session_id, assigned_agent=None, intent=None,
             confidence=None, needs_human=False, ticket_id=None,
         )
-    except Exception:
+    except Exception as exc:
+        unavailable = model_unavailable(exc)
+        if unavailable:   # the AI provider is busy or down: tell the customer to try again, not "server error"
+            text, wait = unavailable
+            logger.warning("AI model unavailable (session %s): %s: %s", session_id, type(exc).__name__, exc)
+            raise HTTPException(status_code=503, detail=text, headers={"Retry-After": str(wait)})
         logger.exception("Chat turn failed (session %s)", session_id)
         raise HTTPException(status_code=500, detail="Internal error while processing the message.")
 

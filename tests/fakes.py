@@ -35,7 +35,10 @@ class FakeLLM:
         self.calls.append(list(messages))
         if not self.agent_replies:
             return AIMessage(content="(no scripted reply)")
-        return self.agent_replies.pop(0)
+        reply = self.agent_replies.pop(0)
+        if isinstance(reply, BaseException):   # script a provider error, e.g. a rate limit
+            raise reply
+        return reply
 
 
 class _KeywordRouter:

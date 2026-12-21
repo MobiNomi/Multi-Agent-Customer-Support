@@ -11,6 +11,19 @@ KEY = os.getenv("GROQ_API_KEY") or dotenv_values(PROJECT_ROOT / ".env").get("GRO
 pytestmark = [pytest.mark.live, pytest.mark.skipif(not KEY, reason="GROQ_API_KEY not set")]
 
 
+def chat(client, body):
+    """Send a chat message. Groq's free tier allows a fixed number of tokens per minute; if it's used up,
+    wait as long as Groq asks and try once more, then skip rather than fail (it's a quota, not a bug)."""
+    import time
+    res = client.post("/api/v1/chat", json=body)
+    if res.status_code == 503 and "Retry-After" in res.headers:
+        time.sleep(min(int(res.headers["Retry-After"]), 30) + 1)
+        res = client.post("/api/v1/chat", json=body)
+        if res.status_code == 503:
+            pytest.skip("Groq rate limit reached (free tier tokens per minute); run `pytest -m live` again later")
+    return res
+
+
 @pytest.fixture
 def live_key(monkeypatch):
     from app import config
@@ -32,7 +45,7 @@ def test_full_billing_turn(live_key):
     from app.main import app
     with TestClient(app) as client:
         sign_in(client)
-        res = client.post("/api/v1/chat", json={"message": "I was charged twice for order ORD-1034"})
+        res = chat(client, {"message": "I was charged twice for order ORD-1034"})
     assert res.status_code == 200
     data = res.json()
     assert data["assigned_agent"] == "billing_agent"
@@ -44,7 +57,7 @@ def test_refund_is_proposed_not_done(live_key):
     from app.main import app
     with TestClient(app) as client:
         sign_in(client)
-        res = client.post("/api/v1/chat", json={
+        res = chat(client, {
             "message": "I was charged twice for order ORD-1034. Please refund the duplicate payment TXN-8922."})
     data = res.json()
     assert res.status_code == 200
@@ -58,7 +71,7 @@ def test_email_change_is_proposed(live_key):
     from app.main import app
     with TestClient(app) as client:
         sign_in(client)
-        res = client.post("/api/v1/chat", json={"message": "Please change my sign-in email to ali.k@example.org"})
+        res = chat(client, {"message": "Please change my sign-in email to ali.k@example.org"})
     data = res.json()
     assert res.status_code == 200
     assert [a["kind"] for a in data["actions"]] == ["update_email"], data
@@ -69,7 +82,7 @@ def test_policy_question_is_grounded(live_key):
     from app.main import app
     with TestClient(app) as client:
         sign_in(client)
-        res = client.post("/api/v1/chat", json={"message": "Can I get a refund on an annual plan I bought 5 days ago?"})
+        res = chat(client, {"message": "Can I get a refund on an annual plan I bought 5 days ago?"})
     data = res.json()
     assert res.status_code == 200
     assert any("Refund policy" in s for s in data["sources"]), data

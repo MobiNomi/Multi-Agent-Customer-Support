@@ -213,3 +213,24 @@ def test_reply_lookalike_characters_are_cleaned(client, fake_llm):
     assert "ORD-1034" in data["response"] and "TXN-8922" in data["response"]
     assert "Order ORD-1034" in data["response"]
     assert data["sources"] == ["Company overview and support hours > Human support hours"]
+
+
+def _groq_error(cls, status, headers=None):
+    import httpx
+    request = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    return cls("provider error", response=httpx.Response(status, headers=headers or {}, request=request), body=None)
+
+
+def test_busy_ai_provider_gets_a_friendly_503_not_a_server_error(client, fake_llm):
+    import groq
+    fake_llm.agent_replies = [_groq_error(groq.RateLimitError, 429, {"retry-after": "6.2"})]
+    res = client.post("/api/v1/chat", json={"message": "Can I get a refund on my yearly plan?"})
+    assert res.status_code == 503 and res.headers["retry-after"] == "7"
+    assert "again in a minute" in res.json()["detail"] and "500" not in res.text
+
+    fake_llm.agent_replies = [_groq_error(groq.InternalServerError, 502)]
+    res = client.post("/api/v1/chat", json={"message": "Can I get a refund on my yearly plan?"})
+    assert res.status_code == 503 and res.headers["retry-after"] == "30" and "can't reach" in res.json()["detail"]
+
+    fake_llm.agent_replies = [AIMessage(content="Annual plans can be refunded within 14 days.")]   # works again
+    assert client.post("/api/v1/chat", json={"message": "Can I get a refund on my yearly plan?"}).status_code == 200

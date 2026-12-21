@@ -236,7 +236,7 @@
   }
 
   function errorMessage(err) {
-    if (err.status === 503) return "The assistant isn't connected to its AI model. Add GROQ_API_KEY to the .env file and restart the server.";
+    if (err.status === 503) return err.detail || "The assistant isn't connected to its AI model. Add GROQ_API_KEY to the .env file and restart the server.";
     if (err.status === 422) return "That message couldn't be sent. Keep it under 4,000 characters.";
     if (err.status === 429 && err.detail) return err.detail;
     if (err.status) return "The server hit an error while answering. Try again; if it keeps happening, check the server log.";
