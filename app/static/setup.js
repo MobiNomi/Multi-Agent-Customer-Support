@@ -58,13 +58,6 @@
     return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
   }
 
-  function randomPassword() {
-    const chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    const bytes = new Uint32Array(14);
-    crypto.getRandomValues(bytes);
-    return [...bytes].map((n) => chars[n % chars.length]).join("");
-  }
-
   class SignedOut extends Error {}
 
   async function api(path, { method = "GET", body } = {}) {
@@ -253,7 +246,13 @@
       });
       let data = null;
       try { data = await res.json(); } catch { /* ignore */ }
-      if (res.status === 201) { els.signupForm.reset(); start(data.staff, "Your business is ready. Start with the checklist below."); return; }
+      if (res.status === 201) {
+        els.signupForm.reset();
+        start(data.staff, data.email_confirmation_needed
+          ? "Your business is ready. Confirm your email to open your help page, then work through the checklist."
+          : "Your business is ready. Start with the checklist below.");
+        return;
+      }
       els.signupError.textContent = (data && typeof data.detail === "string" && data.detail)
         || "The business couldn't be created. Check the form and try again.";
       els.signupError.hidden = false;
@@ -276,6 +275,7 @@
   async function start(me, welcome) {
     if (me.role !== "owner") { notOwner(me); return; }
     state.me = me;
+    try { state.outbox = (await fetch(`${API}/api/v1/dev/outbox`)).ok; } catch { state.outbox = false; }
     els.ownerName.textContent = me.name;
     els.loginView.hidden = true;
     els.setupView.hidden = false;
@@ -312,6 +312,7 @@
     state.editing = null;
     for (const a of els.navLinks) a.setAttribute("aria-current", a.dataset.section === section ? "page" : "false");
     els.main.replaceChildren();
+    if (section !== "overview") { const banner = confirmBanner(); if (banner) els.main.append(banner); }
     const render = { overview: renderOverview, profile: renderProfile, knowledge: renderKnowledge, team: renderTeam }[section];
     Promise.resolve(render()).then(() => {
       if (message) notice(els.main, message);
@@ -321,9 +322,34 @@
 
   // ---------- overview ----------
 
+  // Until the owner confirms their email, customers can't use the help page.
+  function confirmBanner() {
+    const p = state.overview.progress;
+    if (p.email_confirmed) return null;
+    const box = el("div", "setup-banner");
+    box.setAttribute("role", "status");
+    const text = el("p", null, `Your help page is closed until you confirm your email. We sent a link to ${state.me.email}. `);
+    if (state.outbox) {
+      const a = el("a", null, "Open the test outbox");
+      a.href = "/dev/outbox"; a.target = "_blank"; a.rel = "noopener";
+      text.append("Testing on your own computer? ", a, ".");
+    }
+    const again = button("Send the link again", "btn-quiet", async () => {
+      again.disabled = true;
+      const { ok, data, detail } = await api("/api/v1/setup/verification-email", { method: "POST" });
+      again.disabled = false;
+      if (ok) again.textContent = "Sent";
+      else if (detail) text.append(el("strong", null, ` ${detail}`));
+    });
+    box.append(text, again);
+    return box;
+  }
+
   function renderOverview() {
     const { business: b, progress: p } = state.overview;
     const frag = document.createDocumentFragment();
+    const banner = confirmBanner();
+    if (banner) frag.append(banner);
     frag.append(sectionHead(`Set up ${b.name}`,
       "Four steps and your customers can get answers any time, from your own policies, with your team approving anything that moves money."));
 
@@ -625,9 +651,10 @@
     for (const m of data) {
       const tr = el("tr", m.active ? "" : "is-removed");
       const who = el("td");
-      who.append(el("strong", null, m.name), m.is_you ? el("span", "you-tag", " (you)") : "", el("span", "member-email", m.email));
+      who.append(el("strong", null, m.name), m.is_you ? el("span", "you-tag", " (you)") : "",
+                 m.status === "invited" ? el("span", "status-pill", "Invited") : "", el("span", "member-email", m.email));
       const role = el("td");
-      if (m.is_you || !m.active) {
+      if (m.is_you || m.status !== "active") {
         role.append(el("span", null, m.role_label));
       } else {
         const s = select(`role-${m.id}`, [["staff", "Support agent"], ["owner", "Owner"]], m.role);
@@ -640,9 +667,21 @@
         });
         role.append(s);
       }
-      const last = el("td", "doc-updated", m.active ? ago(m.last_sign_in) : "Access removed");
+      const lastText = { active: ago(m.last_sign_in), invited: "Hasn't joined yet", removed: "Access removed" }[m.status];
+      const last = el("td", "doc-updated", lastText);
       const act = el("td", "row-actions");
-      if (!m.is_you) {
+      if (m.status === "invited") {
+        act.append(button("New invite link", "btn-quiet", async () => {
+          const { ok: done, data: res, detail } = await api(`/api/v1/setup/team/${m.id}/invite-link`, { method: "POST" });
+          if (!done) { notice(wrap, detail || "Couldn't make a new link.", "stop"); return; }
+          showInvite(wrap, m, res.invite_link, "We emailed a new invite link; the old one no longer works.");
+        }), " ", button("Cancel invite", "btn-quiet btn-danger", async () => {
+          const { ok: done, detail } = await api(`/api/v1/setup/team/${m.id}/disable`, { method: "POST" });
+          if (!done) { notice(wrap, detail || "Couldn't cancel the invite.", "stop"); return; }
+          await refreshOverview();
+          go("team", `Invite for ${m.name} cancelled. The link no longer works.`);
+        }));
+      } else if (!m.is_you) {
         const toggle = button(m.active ? "Remove access" : "Restore access", m.active ? "btn-quiet btn-danger" : "btn-quiet", async () => {
           const { ok: done, detail } = await api(`/api/v1/setup/team/${m.id}/${m.active ? "disable" : "enable"}`, { method: "POST" });
           if (!done) { notice(wrap, detail || "Couldn't change access.", "stop"); return; }
@@ -659,43 +698,49 @@
     els.main.append(wrap);
   }
 
+  // The invite link, to copy and send another way (WhatsApp) if the email doesn't arrive.
+  function showInvite(container, member, link, lead) {
+    const n = notice(container, "", "done");
+    n.classList.add("invite-box");
+    n.append(el("span", null, `${lead} You can also send ${member.name} this link yourself (it works for 7 days):`));
+    const row = el("div", "share-row");
+    const code = el("code", "share-url", link);
+    const copy = button("Copy link", "btn-quiet", async () => {
+      try { await navigator.clipboard.writeText(link); copy.textContent = "Copied"; } catch { copy.textContent = "Select and copy"; }
+    });
+    row.append(code, copy);
+    n.append(row);
+    if (state.outbox) {
+      const a = el("a", null, "test outbox");
+      a.href = "/dev/outbox"; a.target = "_blank"; a.rel = "noopener";
+      const hint = el("span", "field-hint");
+      hint.append("Testing on your own computer? The email is in the ", a, ".");
+      n.append(hint);
+    }
+  }
+
   function addMemberForm(wrap) {
     const form = el("form", "setup-form add-member");
     form.noValidate = true;
-    form.append(el("h2", null, "Add a team member"));
+    form.append(el("h2", null, "Invite a team member"),
+      el("p", "field-hint", "We email them a link to choose their own password and join. You never handle their password."));
     const name = input("tm-name", "", { max: 100 });
     const email = input("tm-email", "", { type: "email", max: 254 });
-    const password = input("tm-password", randomPassword(), { max: 100 });
-    password.setAttribute("autocomplete", "off");
-    password.spellcheck = false;
     const role = select("tm-role", [["staff", "Support agent"], ["owner", "Owner"]], "staff");
-    const regen = button("New password", "btn-quiet", () => { password.value = randomPassword(); });
-    const pwRow = el("div", "search-row");
-    pwRow.id = "tm-password-row";
-    pwRow.append(password, regen);
-    const pwField = field("Temporary password", pwRow, "Give it to them with their email. They sign in at /staff.");
-    pwField.querySelector("label").htmlFor = "tm-password";
-    pwRow.removeAttribute("aria-describedby");
-    password.setAttribute("aria-describedby", "tm-password-row-hint");
     const grid = el("div", "form-grid");
-    grid.append(field("Name", name), field("Work email", email), pwField, field("Role", role));
-    const add = button("Add to team", "btn-primary btn-inline", null, "submit");
+    grid.append(field("Name", name), field("Work email", email), field("Role", role));
+    const add = button("Send invite", "btn-primary btn-inline", null, "submit");
     form.append(grid, add);
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!name.value.trim() || !EMAIL_RE.test(email.value.trim())) { notice(form, "Enter a name and an email address.", "stop"); return; }
       add.disabled = true;
-      const pw = password.value;
       const { ok, data, detail } = await api("/api/v1/setup/team", { method: "POST", body: {
-        name: name.value.trim(), email: email.value.trim(), password: pw, role: role.value } }).finally(() => { add.disabled = false; });
-      if (!ok) { notice(form, detail || "Couldn't add them.", "stop"); return; }
+        name: name.value.trim(), email: email.value.trim(), role: role.value } }).finally(() => { add.disabled = false; });
+      if (!ok) { notice(form, detail || "Couldn't invite them.", "stop"); return; }
       await refreshOverview();
       go("team");
-      setTimeout(() => {
-        const n = notice(els.main, "", "done");
-        n.textContent = `Added ${data.name}. Send them: sign in at ${window.location.origin}/staff with ${data.email} and the password `;
-        n.append(el("code", null, pw), ". This is the only time it's shown.");
-      }, 50);
+      setTimeout(() => showInvite(els.main, data, data.invite_link, `Invite sent to ${data.email}.`), 50);
     });
     return form;
   }

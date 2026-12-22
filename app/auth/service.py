@@ -26,6 +26,7 @@ class AuthUser:
     business_slug: Optional[str] = None
     business_name: Optional[str] = None
     currency: str = "USD"
+    email_verified: bool = False
 
     @property
     def is_staff(self) -> bool:
@@ -59,7 +60,7 @@ def _to_user(c: Customer) -> AuthUser:
     return AuthUser(id=c.id, name=c.name, email=c.email, plan=c.plan, role=c.role or "customer",
                     orders=[o.id for o in c.orders], business_id=c.business_id,
                     business_slug=b.slug if b else None, business_name=b.name if b else None,
-                    currency=(b.currency if b else None) or "USD")
+                    currency=(b.currency if b else None) or "USD", email_verified=c.email_verified_at is not None)
 
 
 def _find_by_email(session, email: str, business_id: Optional[str] = None, staff: bool = False) -> Optional[Customer]:
@@ -157,8 +158,8 @@ iloveyou abc12345 letmein1 welcome1 admin123 pakistan pakistan1 pakistan123 8765
 NEW_CUSTOMER_PLAN = "Free"
 
 
-def validate_registration(name: str, email: str, password: str) -> tuple:
-    """Clean the inputs and check the rules. Returns (name, email) or raises ValueError with a message for the customer."""
+def validate_name_email(name: str, email: str) -> tuple:
+    """Clean a name and email and check them. Returns (name, email) or raises ValueError."""
     name = " ".join(name.split())
     email = email.strip().lower()
     if not name:
@@ -167,6 +168,12 @@ def validate_registration(name: str, email: str, password: str) -> tuple:
         raise ValueError("Use a name of 100 characters or fewer.")
     if not EMAIL_PATTERN.match(email) or len(email) > 254:
         raise ValueError("Enter an email address like name@example.com.")
+    return name, email
+
+
+def validate_registration(name: str, email: str, password: str) -> tuple:
+    """Clean the inputs and check the rules. Returns (name, email) or raises ValueError with a message for the customer."""
+    name, email = validate_name_email(name, email)
     if len(password) < MIN_PASSWORD_LENGTH:
         raise ValueError(f"Use a password of at least {MIN_PASSWORD_LENGTH} characters.")
     if password.lower() in COMMON_PASSWORDS or password.lower() == email.split("@")[0]:
@@ -213,15 +220,20 @@ def next_staff_id(session) -> str:
 _next_staff_id = next_staff_id
 
 
-def create_staff(name: str, email: str, password: str, business_id: str, role: str = "staff") -> str:
+def create_staff(name: str, email: str, password: Optional[str], business_id: str, role: str = "staff") -> str:
     """Create a team account for the console at /staff. Returns its ID. Raises ValueError or EmailTaken.
 
     role "staff" = support agent (approves refunds, answers tickets); "owner" can also change the setup.
+    password None = an invite: the account can't sign in until they choose a password with their invite link.
     """
     if role not in STAFF_ROLES:
         raise ValueError(f"Role must be one of: {', '.join(STAFF_ROLES)}.")
-    name, email = validate_registration(name, email, password)
-    password_hash = hash_password(password)
+    if password is None:
+        name, email = validate_name_email(name, email)
+        password_hash = None
+    else:
+        name, email = validate_registration(name, email, password)
+        password_hash = hash_password(password)
     with session_scope() as session:
         # Staff sign in with email alone, so a staff email can't be used by any other team account, and not
         # by a customer of the same business either.

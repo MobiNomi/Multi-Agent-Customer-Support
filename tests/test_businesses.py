@@ -308,14 +308,17 @@ def test_a_new_business_can_sign_up_and_is_ready_to_set_up(anon):
     data = res.json()
     assert data["business"]["slug"] == "chai-corner" and data["business"]["chat_path"] == "/b/chai-corner"
     assert data["staff"]["role"] == "owner" and data["staff"]["business_name"] == "Chai Corner"
+    assert data["email_confirmation_needed"] is True
     overview = anon.get("/api/v1/setup/business").json()            # signed in by the staff cookie
-    assert overview["progress"] == {"documents": 0, "team_members": 1, "customers": 0, "profile_done": False}
-    assert anon.get("/api/v1/businesses/chai-corner").json()["bot_name"] == "Support assistant"
+    assert overview["progress"] == {"documents": 0, "team_members": 1, "customers": 0, "profile_done": False,
+                                    "email_confirmed": False}
+    info = anon.get("/api/v1/businesses/chai-corner").json()
+    assert info["bot_name"] == "Support assistant" and info["open"] is False
 
-    # Customers can sign up on its help page straight away.
+    # Customers can sign up on its help page once the owner has confirmed their email (tests/test_accounts.py).
     res = anon.post("/api/v1/auth/register", json={"name": "Hira", "email": "hira@gmail.com",
                                                    "password": "my-strong-pass", "business": "chai-corner"})
-    assert res.status_code == 201 and res.json()["customer"]["business"]["slug"] == "chai-corner"
+    assert res.status_code == 403 and "isn't open yet" in res.json()["detail"]
 
 
 @pytest.mark.parametrize("over,status,words", [

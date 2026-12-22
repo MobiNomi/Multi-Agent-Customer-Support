@@ -1,5 +1,6 @@
 import html
 import logging
+import re
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -16,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from app.actions.service import ActionError, actions_by_ids
 from app.actions.updates import as_message, missing_updates
+from app.api import account as account_api
 from app.api import actions as actions_api
 from app.api import setup as setup_api
 from app.api import staff as staff_api
@@ -77,6 +79,7 @@ async def lifespan(app: FastAPI):
         logger.warning("No business yet. Create one at http://127.0.0.1:8000/setup")
     app.state.registration_limiter = SlidingWindowLimiter(settings.registrations_per_hour, 3600)
     app.state.business_signup_limiter = SlidingWindowLimiter(settings.business_signups_per_hour, 3600)
+    app.state.reset_limiter = SlidingWindowLimiter(10, 3600)   # "forgot password" requests per IP per hour
     app.state.chat_limiter = SlidingWindowLimiter(settings.chat_messages_per_minute, 60)
     # Checkpointer = per-session conversation memory (SQLite by default, survives restarts).
     with open_checkpointer() as checkpointer:
@@ -89,7 +92,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Multi-Agent Customer Support System",
     description="Customer support API powered by LangGraph and Groq.",
-    version="2.0.0",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
@@ -101,6 +104,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 app.include_router(actions_api.router)
 app.include_router(staff_api.router)
 app.include_router(setup_api.router)
+app.include_router(account_api.router)
 
 
 @app.exception_handler(ActionError)
@@ -209,6 +213,7 @@ class PublicBusiness(BusinessBrief):
     """What the chat page shows before anyone signs in."""
     greeting: str
     chat_path: str
+    open: bool = Field(True, description="False until the owner confirms their email: customers can't sign in yet.")
 
 
 class Account(BaseModel):
@@ -279,6 +284,52 @@ def staff_console_page():
 @app.get("/setup", include_in_schema=False)
 def setup_page():
     return FileResponse(STATIC_DIR / "setup.html")
+
+
+@app.get("/account", include_in_schema=False)
+def account_page():
+    """Forgot password, reset password, confirm email, accept an invite, change password."""
+    return FileResponse(STATIC_DIR / "account.html", headers={"Referrer-Policy": "no-referrer",
+                                                              "Cache-Control": "no-store"})
+
+
+def _outbox_enabled() -> bool:
+    settings = get_settings()
+    return settings.demo_mode and settings.email_backend == "console"
+
+
+@app.get("/api/v1/dev/outbox", include_in_schema=False)
+def outbox_json():
+    """Emails the console backend recorded instead of sending (demo mode only)."""
+    if not _outbox_enabled():
+        raise HTTPException(status_code=404, detail="Not found")
+    from app.email.service import outbox
+    return outbox()
+
+
+@app.get("/dev/outbox", include_in_schema=False)
+def outbox_page():
+    """A test inbox for local use: every email the app would have sent, with clickable links."""
+    if not _outbox_enabled():
+        raise HTTPException(status_code=404, detail="Not found")
+    from app.email.service import outbox
+    items = []
+    for m in outbox():
+        body = html.escape(m["body"] or "(text not kept)")
+        body = re.sub(r"(https?://[^\s<]+)", r'<a href="\1">\1</a>', body)
+        items.append(f'<article><p class="meta">{html.escape(m["created_at"] or "")} &middot; to '
+                     f'<strong>{html.escape(m["to"])}</strong></p><h2>{html.escape(m["subject"])}</h2>'
+                     f'<pre>{body}</pre></article>')
+    page = ("<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+            "<title>Test outbox</title><meta http-equiv=refresh content=15><link rel=stylesheet href='/static/styles.css'>"
+            "<style>main{max-width:760px;margin:0 auto;padding:28px 20px;overflow:auto}article{background:#fff;"
+            "border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:0 0 12px}h1{margin:0 0 4px}"
+            "h2{font-size:16px;margin:4px 0 8px}.meta{margin:0;color:var(--muted);font-size:13px}pre{white-space:"
+            "pre-wrap;font:14px/1.55 var(--sans);margin:0}</style></head><body><main><h1>Test outbox</h1>"
+            "<p class=meta>Emails the app would have sent (EMAIL_BACKEND=console). Newest first; refreshes every "
+            "15 seconds. Set EMAIL_BACKEND=smtp to send real emails.</p><br>"
+            + ("".join(items) or "<p>No emails yet.</p>") + "</main></body></html>")
+    return HTMLResponse(page, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 # ---------- API ----------
@@ -445,7 +496,10 @@ def business_info(slug: str):
 def _public(profile) -> PublicBusiness:
     greeting = profile.greeting or f"Hi, I'm {profile.bot_name}. How can I help you today?"
     return PublicBusiness(slug=profile.slug, name=profile.name, bot_name=profile.bot_name, currency=profile.currency,
-                          greeting=greeting, chat_path=f"/b/{profile.slug}")
+                          greeting=greeting, chat_path=f"/b/{profile.slug}", open=profile.is_open)
+
+
+CLOSED_DETAIL = "This help page isn't open yet. The business still needs to confirm its email address."
 
 
 # ---------- sign-in ----------
@@ -454,6 +508,8 @@ def _public(profile) -> PublicBusiness:
 def login(body: LoginRequest, response: Response):
     """Check email and password; on success set the session cookie and return the token."""
     business = resolve(body.business)
+    if not business.is_open:
+        raise HTTPException(status_code=403, detail=CLOSED_DETAIL)
     try:
         user, token_version = authenticate(body.email, body.password, business_id=business.id)
     except AccountLocked as exc:
@@ -480,6 +536,8 @@ def _start_session(response: Response, user: AuthUser, token_version: int) -> Lo
 def register(body: RegisterRequest, request: Request, response: Response):
     """Create a customer account (Free plan) with the business and sign it in."""
     business = resolve(body.business)
+    if not business.is_open:
+        raise HTTPException(status_code=403, detail=CLOSED_DETAIL)
     if not get_settings().registration_enabled:
         raise HTTPException(status_code=403, detail="New sign-ups are turned off. Contact support for an account.")
     try:  # typos don't count towards the limit; only real attempts do

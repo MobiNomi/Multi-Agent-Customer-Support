@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Support console</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231B2A3A'/%3E%3Crect x='7' y='8' width='4.5' height='16' rx='1.5' fill='white'/%3E%3Crect x='13.75' y='8' width='4.5' height='11' rx='1.5' fill='white'/%3E%3Crect x='20.5' y='8' width='4.5' height='7' rx='1.5' fill='white'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=2.0.0">
+  <link rel="stylesheet" href="/static/styles.css?v=2.1.0">
 </head>
 <body class="staff-page is-loading">
   <header class="topbar">
@@ -22,6 +22,7 @@
     <div class="topbar-actions" id="console-actions" hidden>
       <p class="signed-in"><span class="signed-in-label">Signed in as</span> <strong id="staff-name"></strong></p>
       <a id="setup-link" class="btn-quiet" href="/setup" hidden>Setup</a>
+      <a class="btn-quiet" href="/account#change=team" aria-label="Change password">Password</a>
       <button id="sign-out" class="btn-quiet" type="button">Sign out</button>
     </div>
   </header>
@@ -39,6 +40,7 @@
         <label for="password">Password</label>
         <input id="password" name="password" type="password" autocomplete="current-password" required>
         <p id="password-error" class="field-error" hidden></p>
+        <a class="forgot-link" href="/account#forgot=team">Forgot password?</a>
         <p id="login-error" class="form-error" role="alert" hidden></p>
         <button id="login-submit" class="btn-primary" type="submit">Sign in</button>
       </form>
@@ -70,6 +72,6 @@
     <section id="detail" class="detail" aria-live="polite" aria-label="Selected item"></section>
   </main>
 
-  <script src="/static/staff.js?v=2.0.0" defer></script>
+  <script src="/static/staff.js?v=2.1.0" defer></script>
 </body>
 </html>

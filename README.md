@@ -10,7 +10,7 @@ It includes a working chat website with customer accounts, a staff console where
 ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-multi--agent-1C3C3C)
 ![Groq](https://img.shields.io/badge/LLM-Groq-F55036)
-![Tests](https://img.shields.io/badge/tests-240-2EA44F)
+![Tests](https://img.shields.io/badge/tests-263-2EA44F)
 ![Postgres](https://img.shields.io/badge/DB-SQLite%20%7C%20Postgres-336791?logo=postgresql&logoColor=white)
 
 ![Chat page with a Technical desk reply and the "Behind this reply" panel](docs/chat-page.png)
@@ -27,6 +27,7 @@ It includes a working chat website with customer accounts, a staff console where
 - [Accounts and sign-in](#accounts-and-sign-in)
 - [Actions and the staff console](#actions-and-the-staff-console)
 - [Businesses and the setup panel](#businesses-and-the-setup-panel)
+- [Accounts and email](#accounts-and-email)
 - [API](#api)
 - [Knowledge base and RAG](#knowledge-base-and-rag)
 - [Demo data](#demo-data)
@@ -69,13 +70,14 @@ Main features:
 | Guardrails | Plain-code safety checks hide card, CNIC and password numbers before anything is sent or saved, stop instruction-override attempts, refuse off-topic requests, limit tickets, and fix replies that cite unread documents or claim refunds were paid. |
 | Customer data isolation | The customer comes from the signed-in session, and the server, not the AI, decides whose account a tool reads. A customer can never see someone else's orders. |
 | Several businesses | Every customer, order, payment, ticket, request and document belongs to one business. The server fills in the business on every row, and another business's request or ticket looks exactly like one that doesn't exist. |
-| Setup panel | Owners sign up their business, set the assistant's name, tone, greeting and currency, manage help documents, see a setup checklist, and add or remove team members (support agent or owner roles). |
+| Setup panel | Owners sign up their business, set the assistant's name, tone, greeting and currency, manage help documents, see a setup checklist, and invite or remove team members (support agent or owner roles). |
+| Accounts by email | "Forgot password?" links for customers and staff, changing your own password, owners confirming their email before their help page opens, and team invites where people choose their own password. Links are single-use, expire, and are stored only as hashes. |
 | Conversation memory | Conversations are saved (SQLite file or Postgres) and continue after page reloads and server restarts. |
 | Chat website | Desk tabs on each reply, citation chips, ticket numbers, and a panel that shows exactly how each reply was produced. |
 | Loop protection | Agents get a limited number of tool rounds per message and can't repeat identical calls. |
 | Measured retrieval | A set of 38 customer questions scores the search quality, and a test fails if it gets worse. |
 | SQLite or Postgres | SQLite out of the box; set `DATABASE_URL` to Postgres and both the business data and the conversations move there. The whole test suite also runs on Postgres. |
-| Offline tests | 232 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
+| Offline tests | 255 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
 
 ---
 
@@ -353,9 +355,9 @@ Open http://127.0.0.1:8000/setup. In demo mode, sign in as either owner (passwor
 | **Overview** | A checklist: describe the business, add documents, invite the team, and the help page link to copy and share. |
 | **Business profile** | Business name, the assistant's name, what you sell, tone (friendly, formal or brief), greeting, support email, currency. The assistant uses changes from the next message. |
 | **Help documents** | Add a document (typed or pasted), or upload `.md` / `.txt` files; edit and delete them. Each shows its word count, who last changed it and when, and a warning once it's 90 days old. **Test a question** shows which sections the assistant would read for a customer's question, without calling the AI, so owners can find gaps before customers do. |
-| **Team** | Add a support agent or owner with a temporary password, change roles, remove or restore access. A removed member is signed out at once. An owner can't remove or demote themselves, and every business keeps at least one active owner. |
+| **Team** | Invite a support agent or owner by email, change roles, remove or restore access. A removed member is signed out at once. An owner can't remove or demote themselves, and every business keeps at least one active owner. |
 
-Business sign-up (`POST /api/v1/setup/signup`) creates the business and its owner in one step and signs the owner in. It is rate-limited per IP address (`BUSINESS_SIGNUPS_PER_HOUR`, default 3) and can be turned off with `BUSINESS_SIGNUP_ENABLED=false`. The link name is made from the business name (`Chai Corner` becomes `/b/chai-corner`, then `chai-corner-2` if taken); words the app uses itself, such as `staff` and `setup`, are reserved. The same from the command line:
+Business sign-up (`POST /api/v1/setup/signup`) creates the business and its owner in one step and signs the owner in. The help page opens to customers once the owner confirms their email (see [Accounts and email](#accounts-and-email)). It is rate-limited per IP address (`BUSINESS_SIGNUPS_PER_HOUR`, default 3) and can be turned off with `BUSINESS_SIGNUP_ENABLED=false`. The link name is made from the business name (`Chai Corner` becomes `/b/chai-corner`, then `chai-corner-2` if taken); words the app uses itself, such as `staff` and `setup`, are reserved. The same from the command line:
 
 ```bash
 python -m scripts.create_business "Chai Corner" "Ahsan Raza" ahsan@chaicorner.com --currency PKR --generate
@@ -364,6 +366,34 @@ python -m scripts.create_business "Chai Corner" "Ahsan Raza" ahsan@chaicorner.co
 ### Upgrading an older database
 
 When the app starts on a database from before businesses existed, it adds the new columns, creates the **AcmeCloud** business, assigns every existing row to it, and imports the documents in `knowledge/` into it. In demo mode it also makes Hina AcmeCloud's owner and adds the Neel Threads demo store. Existing conversations, tickets and refund requests carry on as before.
+
+---
+
+## Accounts and email
+
+Everything people need to look after their own account, without anyone running scripts:
+
+| Who | What they can do |
+|---|---|
+| Customers | **Forgot password?** on the chat page's sign-in form; **Password** at the top of the chat to change it |
+| Staff and owners | **Forgot password?** on the console and setup panel sign-in forms; **Password** in their top bar |
+| New business owners | Get a "confirm your email" link after signing up. Until they click it, their help page shows "isn't open yet" and customers can't sign up there; the owner can already set everything up |
+| Owners | **Invite a team member** by name and email. The person gets a link to choose their own password and join; the owner also sees the link, to send it on WhatsApp if the email doesn't arrive. Pending invites can be re-sent or cancelled |
+
+All of it happens on one page, `/account`, which reads what to do from the link.
+
+### How the links are kept safe
+
+- **Long random secrets, stored only as hashes.** A link carries a 43-character random secret; the database keeps only its SHA-256 hash, so a copy of the database can't be used to take over accounts.
+- **Single use, short life.** Password resets expire in 1 hour, email confirmations in 48 hours, invites in 7 days. A newer link replaces the older one. Using a link is a conditional update, so two clicks at once can't both work.
+- **The secret never reaches the server in an address.** Links look like `/account#reset=...`. Browsers don't send the part after `#` to the server or to other sites, so it never appears in access logs or `Referer` headers. The page removes it from the address bar as soon as it has read it.
+- **No account fishing.** "Forgot password" gives the same answer whether or not the email has an account. It's limited to 10 requests per network per hour and 3 emails per account per hour.
+- **Resetting signs you out everywhere**, and so does changing your password (except on the device you're using). Wrong current passwords count towards the normal sign-in lockout, so the change-password form can't be used to guess passwords.
+- **Removed team members' links stop working** at once.
+
+### Sending email
+
+On your own computer nothing is sent: `EMAIL_BACKEND=console` (the default) records each email, and in demo mode you can read them and click their links at **http://127.0.0.1:8000/dev/outbox**. To send real emails, set `EMAIL_BACKEND=smtp` and the `SMTP_*` settings in `.env`; any SMTP service works (Gmail with an app password is enough for a small pilot). Real emails are logged without their text, because the text contains one-time links. A mail server that's down never breaks the page: the failure is logged and the person can ask again.
 
 ---
 
@@ -382,6 +412,12 @@ When the app starts on a database from before businesses existed, it adds the ne
 | `POST` | `/api/v1/actions/{id}/confirm` | Yes | Confirm a proposed change |
 | `POST` | `/api/v1/actions/{id}/cancel` | Yes | Drop a proposal, or withdraw a refund staff haven't decided yet |
 | `GET` | `/api/v1/auth/options` | No | Whether customer and business sign-up are turned on |
+| `POST` | `/api/v1/auth/change-password` | Customer | Change your password (`{"current_password", "new_password"}`); other devices are signed out |
+| `POST` | `/api/v1/account/forgot-password` | No | Email a reset link (`{"email", "business"}` for customers, `{"email", "team": true}` for staff). Always `202` |
+| `POST` | `/api/v1/account/links/check` | No | Whether a link still works and who it's for (`{"token", "purpose"}`) |
+| `POST` | `/api/v1/account/reset-password` | No | Choose a new password with a reset link (`{"token", "password"}`) and get signed in |
+| `POST` | `/api/v1/account/verify-email` | No | Confirm an email with its link; opens a new business's help page |
+| `POST` | `/api/v1/account/accept-invite` | No | Join a team with an invite link (`{"token", "password"}`) and get signed in |
 | `GET` | `/api/v1/businesses/{slug}` | No | A business's name, assistant name and greeting for its chat page (`default` for the one at `/`) |
 | `GET` | `/api/v1/demo/accounts` | No | Demo sign-ins with their business and role (disabled when `DEMO_MODE=false`) |
 | `GET` | `/health` | No | Status of the database, LLM key, memory, businesses and the default business's documents |
@@ -402,6 +438,7 @@ Staff console (staff accounts only, separate session cookie):
 | `GET` | `/api/v1/staff/tickets/{id}` | A ticket with its replies and conversation |
 | `POST` | `/api/v1/staff/tickets/{id}/reply` | Reply to the customer (`{"message": "..."}`) |
 | `POST` | `/api/v1/staff/tickets/{id}/close` | Close the ticket (`{"message": "..."}` optional) |
+| `POST` | `/api/v1/staff/change-password` | Change your password |
 | `GET` | `/staff` | The staff console page |
 
 Setup panel (owners only, using the staff session):
@@ -413,9 +450,11 @@ Setup panel (owners only, using the staff session):
 | `GET` / `POST` | `/api/v1/setup/knowledge` | List documents / add one (`{"title", "category", "body", "source"}`) |
 | `GET` / `PUT` / `DELETE` | `/api/v1/setup/knowledge/{doc_id}` | Read, replace or delete a document |
 | `POST` | `/api/v1/setup/knowledge/search` | What the assistant would find for a question (`{"query": "..."}`) |
-| `GET` / `POST` | `/api/v1/setup/team` | List the team / add a member (`{"name", "email", "password", "role"}`) |
+| `POST` | `/api/v1/setup/verification-email` | Send the "confirm your email" link again (3 an hour) |
+| `GET` / `POST` | `/api/v1/setup/team` | List the team / invite a member (`{"name", "email", "role"}`; returns `invite_link`) |
+| `POST` | `/api/v1/setup/team/{id}/invite-link` | A new invite link for someone who hasn't joined (the old one stops working) |
 | `POST` | `/api/v1/setup/team/{id}/role` | Make someone a support agent or owner |
-| `POST` | `/api/v1/setup/team/{id}/disable` / `enable` | Remove or restore someone's access |
+| `POST` | `/api/v1/setup/team/{id}/disable` / `enable` | Remove or restore someone's access (or cancel an invite) |
 | `GET` | `/setup` | The setup panel page |
 
 ### Example
@@ -476,6 +515,7 @@ Send the returned `session_id` with the next message to continue the same conver
 | 401 | Not signed in, or the session expired. On sign-in: wrong email or password |
 | 403 | Sign-up is turned off, or the wrong kind of account (a staff account on the customer chat, a customer on the staff console, or a support agent on the setup panel) |
 | 404 | The request, ticket, document or business doesn't exist, or belongs to someone else |
+| 410 | An emailed link has expired, was already used, or was replaced by a newer one |
 | 409 | On sign-up: an account with this email already exists. On requests: already confirmed, cancelled or decided |
 | 410 | The request expired before it was confirmed |
 | 422 | Invalid request (for example, an empty message, a weak password, a badly formed email, or a rejection without a reason) |
@@ -630,7 +670,7 @@ See [Limitations and roadmap](#limitations-and-roadmap) for what is not covered 
 ## Testing
 
 ```bash
-pytest              # 232 offline tests with a fake model: no API key or network needed
+pytest              # 255 offline tests with a fake model: no API key or network needed
 pytest -m live      # 6 tests against the real Groq model (needs GROQ_API_KEY)
 
 # The same suite on Postgres (every test drops and re-creates the tables: use an empty test database)
@@ -648,6 +688,7 @@ TEST_DATABASE_URL=postgresql://postgres@localhost:5432/support_test pytest
 | `test_actions.py` | Proposals, confirm, cancel, expiry, staff approve and reject, double approvals, email change, order cancellation, ticket replies, staff vs customer access, database upgrade |
 | `test_businesses.py` | Two businesses kept apart (sign-in, search, prompts, refusals, staff queues, currency), setup panel access, profile, documents, team rules, business sign-up, upgrading a single-business database |
 | `test_postgres.py` | Conversation memory in Postgres (runs only with `TEST_DATABASE_URL`) |
+| `test_accounts.py` | Forgot and reset password, change password, owner email confirmation, team invites, link expiry and reuse, no account enumeration, rate limits, SMTP sending, the test outbox |
 | `test_memory.py` | Conversations surviving a server restart |
 | `test_rag.py` | Loading, chunking, BM25 and the search tool |
 | `test_retrieval_eval.py` | Retrieval quality gate |
@@ -674,6 +715,10 @@ All settings are read from environment variables or `.env` (see [`.env.example`]
 | `BUSINESS_SIGNUP_ENABLED` | `true` | Let new businesses sign up at `/setup` |
 | `BUSINESS_SIGNUPS_PER_HOUR` | `3` | New businesses allowed per IP address per hour |
 | `DEFAULT_BUSINESS` | the oldest business | Link name of the business shown at `/` |
+| `REQUIRE_EMAIL_VERIFICATION` | `true` | Businesses that sign up on the web open once the owner confirms their email |
+| `EMAIL_BACKEND` | `console` | `console` records emails (shown at `/dev/outbox` in demo mode); `smtp` sends them |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_STARTTLS` | port `587`, STARTTLS on | Your mail server, for `EMAIL_BACKEND=smtp` |
+| `PUBLIC_BASE_URL` | the address of the request | The site address used in emailed links, e.g. `https://support.yourdomain.com` |
 | `KNOWLEDGE_DIR` | `knowledge/` | AcmeCloud's starter documents, also used by the retrieval evals |
 | `CHUNK_MAX_CHARS` / `CHUNK_OVERLAP` | `1200` / `150` | Chunk size limit and overlap |
 | `RETRIEVAL_TOP_K` | `4` | Chunks returned per search |
@@ -741,6 +786,8 @@ app/
 │   ├── service.py          sign-up and sign-in rules, lockout, password changes
 │   ├── ratelimit.py        per-IP limit on sign-ups
 │   ├── session.py          sets the session cookie
+│   ├── links.py            one-time emailed links (hashed, single use, expiring)
+│   ├── accounts.py         forgot/reset/change password, email confirmation, team invites
 │   └── dependencies.py     reads the signed-in customer or staff member from each request
 ├── actions/
 │   ├── service.py          proposals, confirm, cancel, approve, reject, and carrying them out
@@ -755,6 +802,7 @@ app/
 │   ├── actions.py          customer endpoints for requests and chat updates
 │   ├── staff.py            staff console endpoints
 │   ├── setup.py            setup panel endpoints and business sign-up
+│   ├── account.py          forgot/reset/change password, email confirmation, team invites
 │   ├── conversation.py     a conversation with its support messages and requests
 │   └── schemas.py          request and response models
 ├── guardrails/
@@ -785,8 +833,11 @@ app/
 │   ├── db_tools.py         customer details, order payments, tickets
 │   ├── action_tools.py     request_refund, cancel_order, update_email, get_my_requests
 │   └── knowledge_tools.py  search_knowledge_base
+├── email/
+│   └── service.py          sending email (console outbox or SMTP)
 └── static/                 chat page (index.html, app.js), staff console (staff.html, staff.js),
-                            setup panel (setup.html, setup.js), styles.css, fonts/
+                            setup panel (setup.html, setup.js), account page (account.html, account.js),
+                            styles.css, fonts/
 knowledge/                  AcmeCloud's starter documents (and the retrieval evals' source)
 demo_data/neel-threads/     the demo store's starter documents
 evals/                      retrieval question set, red-team messages
@@ -809,7 +860,7 @@ Current limitations:
 - **Keyword search only.** BM25 can miss questions phrased very differently from the documents. Embedding-based or hybrid search would handle this better.
 - **Updates arrive by polling.** The chat page checks for support messages every 8 seconds and the staff console refreshes every 10 seconds; there are no push notifications (WebSockets) or emails yet.
 - **One approval step.** Any team member of the business can approve any of its refunds; there are no amount limits or second approvers yet.
-- **Team invites are manual.** The owner gives new members a temporary password; there's no invitation email, and members can't change their own password yet (use `scripts/set_password.py`).
+- **Emails are plain text.** There are no HTML email templates or delivery tracking yet; on your own computer they go to the test outbox instead of being sent.
 - **Documents are text only.** Uploads accept `.md` and `.txt`; PDF and Word files need converting first, and there's no import from a website yet.
 - **Business sign-up isn't verified.** Anyone can create a business (rate-limited); there's no email confirmation or plan/billing for businesses.
 - **No store connection yet.** Orders and payments are in this app's database; there's no Shopify or WooCommerce sync.
@@ -828,6 +879,7 @@ Planned:
 - [ ] Fake data generator with hundreds of customers, orders and payments
 - [x] Actions with confirmation (refund, cancel order, change email) and a staff console with an approval queue and ticket inbox
 - [x] Several businesses on one system, an owner setup panel (profile, documents, team) and Postgres support
+- [x] Accounts by email: password reset, change password, owner email confirmation, team invites
 - [ ] Shopify and WooCommerce connection, an embeddable chat box, and customer sign-in with order number plus a one-time code
 - [ ] Notifications (email or push) for staff and customers, and live takeover of a chat by staff
 - [ ] Feedback on replies and an analytics dashboard, including questions the bot couldn't answer

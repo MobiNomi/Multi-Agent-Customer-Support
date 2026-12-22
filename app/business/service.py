@@ -41,6 +41,12 @@ class BusinessProfile:
     support_email: Optional[str]
     currency: str
     knowledge_version: int
+    verified: bool = True      # the owner confirmed their email, so customers can use the help page
+
+    @property
+    def is_open(self) -> bool:
+        from app.config import get_settings
+        return self.verified or not get_settings().require_email_verification
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -54,7 +60,8 @@ def _profile(b: Business) -> BusinessProfile:
     return BusinessProfile(id=b.id, slug=b.slug, name=b.name, bot_name=b.bot_name or "Support assistant",
                            about=b.about or "", tone=b.tone if b.tone in TONES else "friendly",
                            greeting=b.greeting or "", support_email=b.support_email,
-                           currency=b.currency or "USD", knowledge_version=b.knowledge_version or 0)
+                           currency=b.currency or "USD", knowledge_version=b.knowledge_version or 0,
+                           verified=b.verified_at is not None)
 
 
 # ---------- reading ----------
@@ -218,9 +225,12 @@ class SlugTaken(ValueError):
 
 
 def create_business(name: str, owner_name: str, owner_email: str, owner_password: str, slug: Optional[str] = None,
-                    about: str = "", currency: str = "USD", bot_name: str = "") -> Tuple[BusinessProfile, str]:
+                    about: str = "", currency: str = "USD", bot_name: str = "",
+                    verified: bool = False) -> Tuple[BusinessProfile, str]:
     """Create a business and its owner account in one go. Returns (business, owner ID).
 
+    verified=False (sign-up on the web): the help page opens once the owner confirms their email.
+    verified=True (an administrator running scripts/create_business.py): open straight away.
     Raises ValueError (bad input), SlugTaken, or app.auth.service.EmailTaken.
     """
     from app.auth.passwords import hash_password
@@ -240,12 +250,13 @@ def create_business(name: str, owner_name: str, owner_email: str, owner_password
         b = Business(id=_next_business_id(s), slug=wanted or _unique_slug(s, slug_from_name(fields["name"])),
                      name=fields["name"], bot_name=fields["bot_name"], about=fields.get("about", ""),
                      tone="friendly", greeting="", currency=fields.get("currency", "USD"), knowledge_version=0,
-                     created_at=now, updated_at=now)
+                     verified_at=now if verified else None, created_at=now, updated_at=now)
         s.add(b)
         s.flush()
         from app.auth.service import next_staff_id
         owner = Customer(id=next_staff_id(s), business_id=b.id, name=owner_name, email=owner_email,
-                         plan="Staff", role="owner", password_hash=password_hash, last_login_at=now)
+                         plan="Staff", role="owner", password_hash=password_hash, last_login_at=now,
+                         email_verified_at=now if verified else None)
         s.add(owner)
         s.flush()
         return _profile(b), owner.id

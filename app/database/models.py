@@ -30,6 +30,7 @@ class Business(Base):
     support_email = Column(String, nullable=True)
     currency = Column(String, nullable=False, default="USD")  # USD, PKR, ...
     knowledge_version = Column(Integer, nullable=False, default=0)  # bumped on every document change
+    verified_at = Column(DateTime, nullable=True)            # owner confirmed their email; the help page is open
     created_at = Column(DateTime, default=utcnow_naive)
     updated_at = Column(DateTime, default=utcnow_naive)
 
@@ -73,6 +74,7 @@ class Customer(Base):
     last_login_at = Column(DateTime, nullable=True)          # naive UTC
     token_version = Column(Integer, nullable=False, default=0, server_default="0")  # bump to sign out everywhere
     disabled_at = Column(DateTime, nullable=True)            # staff removed from the team can't sign in
+    email_verified_at = Column(DateTime, nullable=True)      # clicked a link we emailed them
 
     business = relationship("Business")
     orders = relationship("Order", back_populates="customer")
@@ -200,6 +202,37 @@ class GuardrailEvent(Base):
     kind = Column(String, nullable=False, index=True)
     detail = Column(String, default="")
 
+
+
+class AccountLink(Base):
+    """A one-time link we email: reset a password, confirm an email address, or join a team.
+
+    Only a SHA-256 hash of the secret part is stored, so someone who reads the database can't use it.
+    Each link works once and expires (see app/auth/links.py).
+    """
+    __tablename__ = "account_links"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    customer_id = Column(String, ForeignKey("customers.id"), nullable=False, index=True)
+    purpose = Column(String, nullable=False)          # reset_password, verify_email or invite
+    token_hash = Column(String, nullable=False, unique=True)
+    created_at = Column(DateTime, default=utcnow_naive)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)         # also set when a newer link replaces it
+
+
+class EmailLog(Base):
+    """Every email the app sends (or tries to). The text is kept only with EMAIL_BACKEND=console, so you can
+    open the links locally at /dev/outbox; real emails' contents are never stored."""
+    __tablename__ = "email_log"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    business_id = Column(String, ForeignKey("businesses.id"), nullable=True, index=True)
+    to_address = Column(String, nullable=False)
+    subject = Column(String, nullable=False)
+    kind = Column(String, nullable=False)             # reset_password, verify_email, invite, ...
+    status = Column(String, nullable=False)           # logged (console), sent, failed
+    error = Column(String, nullable=True)
+    body = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=utcnow_naive)
 
 
 # ---------- every row knows its business ----------

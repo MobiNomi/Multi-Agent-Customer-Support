@@ -23,9 +23,10 @@ CUSTOMER_OWNED = ("orders", "payments", "tickets", "pending_actions", "conversat
 
 # table -> {column: DDL}. Only ever add to this; never remove or rename.
 NEW_COLUMNS = {
-    "customers": {                       # sign-in (v1.5), businesses (v2.0)
+    "customers": {                       # sign-in (v1.5), businesses (v2.0), email links (v2.1)
         "business_id": "VARCHAR",
         "disabled_at": "TIMESTAMP",
+        "email_verified_at": "TIMESTAMP",
         "password_hash": "VARCHAR",
         "role": "VARCHAR NOT NULL DEFAULT 'customer'",
         "failed_logins": "INTEGER NOT NULL DEFAULT 0",
@@ -39,6 +40,9 @@ NEW_COLUMNS = {
         "business_id": "VARCHAR",
     },
     **{table: {"business_id": "VARCHAR"} for table in CUSTOMER_OWNED if table != "tickets"},
+    "businesses": {                      # owner email confirmation (v2.1)
+        "verified_at": "TIMESTAMP",
+    },
 }
 CUSTOMER_COLUMNS = NEW_COLUMNS["customers"]
 
@@ -57,6 +61,9 @@ def ensure_schema(engine: Engine) -> List[str]:
                 if name not in existing:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
                     added.append(f"{table}.{name}")
+    if "businesses.verified_at" in added:
+        with engine.begin() as conn:   # businesses from before email confirmation existed stay open
+            conn.execute(text("UPDATE businesses SET verified_at = CURRENT_TIMESTAMP WHERE verified_at IS NULL"))
     if "customers" in tables:
         if "businesses" not in tables:          # ensure_schema run on its own, without create_all first
             from app.database.models import Business
@@ -95,8 +102,9 @@ def _assign_businesses(engine: Engine, tables: set) -> None:
                 b = LEGACY_BUSINESS
                 conn.execute(text(
                     "INSERT INTO businesses (id, slug, name, bot_name, about, tone, greeting, currency, "
-                    "knowledge_version, created_at, updated_at) VALUES (:id, :slug, :name, :bot_name, :about, "
-                    "'friendly', '', :currency, :version, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"),
+                    "knowledge_version, verified_at, created_at, updated_at) VALUES (:id, :slug, :name, :bot_name, "
+                    ":about, 'friendly', '', :currency, :version, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, "
+                    "CURRENT_TIMESTAMP)"),
                     {**b, "version": IMPORT_KNOWLEDGE_FOLDER})
                 business_id = b["id"]
                 logger.info("Upgraded the database: existing data now belongs to business %s (%s)",

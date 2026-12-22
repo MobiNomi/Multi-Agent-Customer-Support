@@ -37,7 +37,8 @@ def main() -> int:
             return 1
     try:
         business, owner_id = create_business(args.business_name, args.owner_name, args.owner_email, password,
-                                             slug=args.slug, about=args.about, currency=args.currency)
+                                             slug=args.slug, about=args.about, currency=args.currency,
+                                             verified=True)   # made by an administrator: open straight away
     except EmailTaken:
         print(f"{args.owner_email} already has a team account.")
         return 1

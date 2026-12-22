@@ -471,6 +471,15 @@ body.panel-closed .panel { display: none; }
 .login-form input[aria-invalid="true"] { border-color: var(--danger-ink); }
 .field-error { margin: 0; font-size: 13px; color: var(--danger-ink); }
 .field-hint { margin: 0; font-size: 13px; color: var(--muted); }
+.forgot-link { justify-self: end; margin-top: 2px; font-size: 13.5px; color: var(--cobalt); text-decoration: none; }
+.forgot-link:hover { text-decoration: underline; }
+.account-page .login-inner { max-width: 440px; }
+.account-page .btn-link { margin-top: 14px; }
+.setup-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 0 0 18px; padding: 12px 16px; background: var(--human-wash); border: 1px solid var(--line); border-left: 3px solid var(--human); border-radius: 0 10px 10px 0; font-size: 14.5px; }
+.setup-banner p { flex: 1 1 280px; margin: 0; }
+.setup-banner a { color: var(--cobalt); }
+.invite-box { display: grid; gap: 8px; }
+.status-pill { display: inline-block; margin-left: 6px; padding: 1px 8px; font-size: 12px; font-weight: 600; border-radius: 999px; background: var(--human-wash); color: var(--human); vertical-align: 1px; }
 .switch-line { margin: 18px 0 0; font-size: 14px; color: var(--muted); }
 .link-button {
   padding: 0;
@@ -849,6 +858,9 @@ input.field { height: 42px; }
   .topbar { flex-wrap: wrap; gap: 10px; padding: 10px 14px; }
   .topbar-actions { width: 100%; flex-wrap: wrap; }
   .setup-page .signed-in { display: none; }
+}
+@media (max-width: 440px) {
+  .signed-in { display: none; }   /* on phones the buttons need the room; the name is on the account page */
   .signed-in { flex: 1; min-width: 0; margin: 0; }
   .signed-in-label { display: none; }
   .login { padding: 0 16px; }

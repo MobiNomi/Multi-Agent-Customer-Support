@@ -74,6 +74,15 @@ class Settings:
     business_signup_enabled: bool
     business_signups_per_hour: int
     memory_database_url: Optional[str]
+    require_email_verification: bool
+    email_backend: str
+    smtp_host: Optional[str]
+    smtp_port: int
+    smtp_username: Optional[str]
+    smtp_password: Optional[str]
+    smtp_from: str
+    smtp_starttls: bool
+    public_base_url: Optional[str]
     cors_origins: tuple
 
 
@@ -114,5 +123,14 @@ def get_settings() -> Settings:
         business_signup_enabled=_bool(os.getenv("BUSINESS_SIGNUP_ENABLED"), True),
         business_signups_per_hour=int(os.getenv("BUSINESS_SIGNUPS_PER_HOUR", "3")),
         memory_database_url=os.getenv("MEMORY_DATABASE_URL") or None,
+        require_email_verification=_bool(os.getenv("REQUIRE_EMAIL_VERIFICATION"), True),
+        email_backend=(os.getenv("EMAIL_BACKEND") or "console").strip().lower(),
+        smtp_host=os.getenv("SMTP_HOST") or None,
+        smtp_port=int(os.getenv("SMTP_PORT", "587")),
+        smtp_username=os.getenv("SMTP_USERNAME") or None,
+        smtp_password=os.getenv("SMTP_PASSWORD") or None,
+        smtp_from=os.getenv("SMTP_FROM") or "no-reply@example.com",
+        smtp_starttls=_bool(os.getenv("SMTP_STARTTLS"), True),
+        public_base_url=(os.getenv("PUBLIC_BASE_URL") or "").rstrip("/") or None,
         cors_origins=tuple(o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()),
     )

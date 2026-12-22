@@ -981,6 +981,7 @@
     const brand = document.querySelector(".brand");
     brand.href = BUSINESS_SLUG ? b.chat_path : "/";
     brand.setAttribute("aria-label", `${b.name} Support home`);
+    document.getElementById("forgot-link").href = `/account#forgot=customer&business=${encodeURIComponent(b.slug)}`;
   }
 
   function showNoBusiness(text) {
@@ -1004,7 +1005,13 @@
         return;
       }
       if (!res.ok) throw new Error("business");
-      applyBusiness(await res.json());
+      const business = await res.json();
+      applyBusiness(business);
+      if (!business.open) {   // the owner hasn't confirmed their email yet
+        showNoBusiness("This help page isn't open yet. Please check back soon.");
+        els.signinPanel.querySelector(".login-title").textContent = `${business.name} isn't open yet`;
+        return;
+      }
       const me = await fetch(`${API}/api/v1/auth/me`);
       if (me.ok) showChat(await me.json()); else showLogin();
     })

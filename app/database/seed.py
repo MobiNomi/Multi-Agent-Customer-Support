@@ -47,8 +47,8 @@ def _demo_password_hash() -> str:
 
 def _business(key: str) -> Business:
     now = utcnow_naive()
-    return Business(**DEMO_BUSINESSES[key], knowledge_version=0, created_at=now - timedelta(seconds=10 if key == ACME_ID else 0),
-                    updated_at=now)
+    return Business(**DEMO_BUSINESSES[key], knowledge_version=0, verified_at=now,
+                    created_at=now - timedelta(seconds=10 if key == ACME_ID else 0), updated_at=now)
 
 
 def _acme_rows():

@@ -174,7 +174,7 @@ def test_old_database_gets_login_columns(tmp_path):
     added = ensure_schema(engine)
     assert set(added) == {f"customers.{c}" for c in ("password_hash", "role", "failed_logins", "locked_until",
                                                     "last_login_at", "token_version", "business_id",
-                                                    "disabled_at")}
+                                                    "disabled_at", "email_verified_at")}
     assert ensure_schema(engine) == []          # running again changes nothing
     with engine.connect() as conn:
         row = conn.execute(text("SELECT role, failed_logins, token_version FROM customers")).one()

@@ -9,10 +9,12 @@ Everything except sign-up needs an owner session (the staff console cookie, role
 """
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from app.api.account import base_url
 from app.api.schemas import StaffAccount
+from app.auth import accounts
 from app.auth.dependencies import STAFF_COOKIE_NAME, get_current_owner
 from app.auth.service import AuthUser, EmailTaken, authenticate, validate_registration
 from app.auth.session import start_session
@@ -22,6 +24,7 @@ from app.business.service import (CURRENCIES, TONES, BusinessNotFound, SlugTaken
 from app.config import get_settings
 from app.database.connection import session_scope
 from app.database.models import STAFF_ROLES, Customer, KnowledgeDoc
+from app.email.service import send
 
 router = APIRouter(prefix="/api/v1/setup", tags=["setup panel"])
 
@@ -46,6 +49,7 @@ class SetupProgress(BaseModel):
     team_members: int
     customers: int
     profile_done: bool = Field(description="The owner described the business and set a greeting.")
+    email_confirmed: bool = Field(True, description="The owner confirmed their email, so the help page is open.")
 
 
 class SetupOverview(BaseModel):
@@ -79,6 +83,7 @@ class SignupResponse(BaseModel):
     staff: StaffAccount
     business: BusinessSettings
     access_token: str
+    email_confirmation_needed: bool = Field(description="True: we emailed a link; the help page opens once it's used.")
 
 
 class DocSummary(BaseModel):
@@ -133,15 +138,26 @@ class Member(BaseModel):
     role: str
     role_label: str
     active: bool
+    status: Literal["active", "invited", "removed"]
     last_sign_in: Optional[str]
     added: Optional[str]
     is_you: bool
 
 
+class MemberAdded(Member):
+    invite_link: Optional[str] = Field(None, description="For invites: the link we emailed, to share another way too.")
+
+
+class InviteLink(BaseModel):
+    member: Member
+    invite_link: str
+
+
 class MemberIn(BaseModel):
     name: str = Field(..., max_length=200)
     email: str = Field(..., max_length=254)
-    password: str = Field(..., max_length=256, description="A temporary password to give them.")
+    password: Optional[str] = Field(None, max_length=256,
+                                    description="Leave out to invite them by email (they choose their own password).")
     role: Literal["staff", "owner"] = "staff"
 
 
@@ -165,7 +181,7 @@ def _progress(business_id: str, profile) -> SetupProgress:
                                             Customer.disabled_at.is_(None)).count())
         customers = s.query(Customer).filter(Customer.business_id == business_id, Customer.role == "customer").count()
     return SetupProgress(documents=docs, team_members=members, customers=customers,
-                         profile_done=bool(profile.about and profile.greeting))
+                         profile_done=bool(profile.about and profile.greeting), email_confirmed=profile.is_open)
 
 
 def _bad(exc: Exception, status: int = 422):
@@ -175,7 +191,7 @@ def _bad(exc: Exception, status: int = 422):
 # ---------- sign-up: a new business and its owner ----------
 
 @router.post("/signup", response_model=SignupResponse, status_code=201)
-def signup(body: BusinessSignup, request: Request, response: Response):
+def signup(body: BusinessSignup, request: Request, response: Response, background: BackgroundTasks):
     """Create a business and its owner account, and sign the owner in to the console and setup panel."""
     settings = get_settings()
     if not settings.business_signup_enabled:
@@ -206,8 +222,28 @@ def signup(body: BusinessSignup, request: Request, response: Response):
     user, version = authenticate(body.email, body.password, staff=True)
     token, _expires = start_session(response, user, version, STAFF_COOKIE_NAME)
     response.status_code = 201
+    needed = not profile.is_open
+    if needed:
+        email = accounts.verification_email(user.id, base_url(request))
+        if email is not None:
+            background.add_task(send, email)
     from app.api.staff import _staff_account
-    return SignupResponse(staff=_staff_account(user), business=_settings_out(profile), access_token=token)
+    return SignupResponse(staff=_staff_account(user), business=_settings_out(profile), access_token=token,
+                          email_confirmation_needed=needed)
+
+
+@router.post("/verification-email", response_model=dict)
+def resend_verification(request: Request, background: BackgroundTasks, owner: AuthUser = Depends(get_current_owner)):
+    """Send the "confirm your email" link again (up to 3 times an hour)."""
+    profile = get_profile(owner.business_id)
+    if profile is not None and profile.is_open:
+        raise HTTPException(status_code=409, detail="Your help page is already open. Nothing to confirm.")
+    email = accounts.verification_email(owner.id, base_url(request))
+    if email is None:
+        raise HTTPException(status_code=429, detail="We've sent a few links already. Check your inbox and spam "
+                                                    "folder, or try again in an hour.")
+    background.add_task(send, email)
+    return {"detail": f"Sent. Check {owner.email} for the link."}
 
 
 # ---------- business profile ----------
@@ -298,15 +334,39 @@ def list_members(owner: AuthUser = Depends(get_current_owner)):
     return team.list_team(owner)
 
 
-@router.post("/team", response_model=Member, status_code=201)
-def add_member(body: MemberIn, owner: AuthUser = Depends(get_current_owner)):
-    """Add a support agent (approves refunds, answers tickets) or another owner. Give them the password."""
+@router.post("/team", response_model=MemberAdded, status_code=201)
+def add_member(body: MemberIn, request: Request, background: BackgroundTasks,
+               owner: AuthUser = Depends(get_current_owner)):
+    """Add a support agent (approves refunds, answers tickets) or another owner.
+
+    Without a password (the usual way) they're invited: we email them a link to choose their own password,
+    and the link is also returned so the owner can send it by WhatsApp. With a password they can sign in
+    straight away with it.
+    """
     try:
-        return team.add_member(owner, body.name, body.email, body.password, body.role)
+        member = team.add_member(owner, body.name, body.email, body.password, body.role)
     except EmailTaken:
         raise HTTPException(status_code=409, detail="That email already has an account. Use another email.")
     except ValueError as exc:
         _bad(exc)
+    if member["status"] != "invited":
+        return member
+    link, email = accounts.invite_email(owner, member["id"], base_url(request))
+    background.add_task(send, email)
+    return {**member, "invite_link": link}
+
+
+@router.post("/team/{member_id}/invite-link", response_model=InviteLink)
+def new_invite_link(member_id: str, request: Request, background: BackgroundTasks,
+                    owner: AuthUser = Depends(get_current_owner)):
+    """A fresh invite link for someone who hasn't joined yet (the old one stops working). Emailed again too."""
+    try:
+        link, email = accounts.invite_email(owner, member_id, base_url(request))
+    except LookupError as exc:
+        _bad(exc, 404)
+    background.add_task(send, email)
+    member = next(m for m in team.list_team(owner) if m["id"] == member_id)
+    return InviteLink(member=member, invite_link=link)
 
 
 @router.post("/team/{member_id}/role", response_model=Member)

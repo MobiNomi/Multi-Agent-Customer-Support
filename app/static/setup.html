@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Business setup</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231B2A3A'/%3E%3Crect x='7' y='8' width='4.5' height='16' rx='1.5' fill='white'/%3E%3Crect x='13.75' y='8' width='4.5' height='11' rx='1.5' fill='white'/%3E%3Crect x='20.5' y='8' width='4.5' height='7' rx='1.5' fill='white'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=2.0.0">
+  <link rel="stylesheet" href="/static/styles.css?v=2.1.0">
 </head>
 <body class="setup-page is-loading">
   <header class="topbar">
@@ -23,6 +23,7 @@
       <p class="signed-in"><span class="signed-in-label">Signed in as</span> <strong id="owner-name"></strong></p>
       <a class="btn-quiet" href="/staff">Console</a>
       <a class="btn-quiet" id="open-chat" href="/" target="_blank" rel="noopener">Customer chat</a>
+      <a class="btn-quiet" href="/account#change=team" aria-label="Change password">Password</a>
       <button id="sign-out" class="btn-quiet" type="button">Sign out</button>
     </div>
   </header>
@@ -38,6 +39,7 @@
         <input id="email" name="email" type="email" autocomplete="username" spellcheck="false" required>
         <label for="password">Password</label>
         <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <a class="forgot-link" href="/account#forgot=team">Forgot password?</a>
         <p id="login-error" class="form-error" role="alert" hidden></p>
         <button id="login-submit" class="btn-primary" type="submit">Sign in</button>
       </form>
@@ -93,6 +95,6 @@
     <section id="setup-main" class="setup-main" aria-live="polite"></section>
   </main>
 
-  <script src="/static/setup.js?v=2.0.0" defer></script>
+  <script src="/static/setup.js?v=2.1.0" defer></script>
 </body>
 </html>
