@@ -4,6 +4,8 @@ import smtplib
 import socket
 import sys
 
+from unittest.mock import patch
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -262,3 +264,71 @@ def test_tests_ignore_every_setting_from_env_files():
     read = set(re.findall(r'os\.getenv\("([A-Z_]+)"', (root / "app/config.py").read_text()
                           + (root / "app/business/service.py").read_text()))
     assert read <= set(APP_SETTINGS), sorted(read - set(APP_SETTINGS))
+
+
+# ---------- why didn't an email arrive? ----------
+
+@pytest.fixture
+def client():
+    from app.main import app
+    with TestClient(app) as c:
+        yield c
+
+
+def _status(capsys, email):
+    from scripts import email_status
+    with patch.object(sys, "argv", ["email_status", email]):
+        assert email_status.main() == 0
+    return capsys.readouterr().out
+
+
+def test_email_status_explains_another_business_page_was_used(client, capsys):
+    # Neel Threads' owner asks on AcmeCloud's chat page (the default page at /): same answer to the person,
+    # nothing sent, and the script says why.
+    r = client.post("/api/v1/account/forgot-password", json={"email": "owner@neelthreads.example", "business": "acmecloud"})
+    assert r.status_code == 202
+    out = _status(capsys, "owner@neelthreads.example")
+    assert "Owner of Neel Threads (team account)" in out
+    assert "/setup" in out and "Not on another business's chat page" in out
+    assert "hasn't tried to send any email" in out and "wrong page or business" in out
+
+
+def test_team_members_can_reset_on_their_own_business_page(client):
+    client.post("/api/v1/account/forgot-password", json={"email": "owner@neelthreads.example", "business": "neel-threads"})
+    with session_scope() as s:
+        assert s.query(EmailLog).filter_by(to_address="owner@neelthreads.example").count() == 1
+
+
+def test_email_status_lists_sent_and_failed_emails(client, capsys, monkeypatch):
+    client.post("/api/v1/account/forgot-password", json={"email": "sara@example.com", "business": "acmecloud"})
+    out = _status(capsys, "sara@example.com")
+    assert "Customer of AcmeCloud" in out and "/b/acmecloud" in out
+    assert "not sent (console)" in out and "Reset your AcmeCloud password" in out
+    # The server still had console settings while .env now says smtp: tell them to restart it.
+    monkeypatch.setenv("EMAIL_BACKEND", "smtp")
+    monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
+    monkeypatch.setenv("SMTP_PORT", "1")
+    config.get_settings.cache_clear()
+    out = _status(capsys, "sara@example.com")
+    assert "only logged, not sent" in out and "start it again" in out
+    assert "PROBLEM" in out
+
+
+def test_email_status_for_an_unknown_address(client, capsys):
+    out = _status(capsys, "nobody@nowhere.pk")
+    assert "No account uses nobody@nowhere.pk" in out
+
+
+def test_email_status_shows_the_hourly_limit(client, capsys):
+    for _ in range(4):
+        client.post("/api/v1/account/forgot-password", json={"email": "sara@example.com", "business": "acmecloud"})
+    out = _status(capsys, "sara@example.com")
+    assert "3 reset emails in the last hour" in out
+
+
+def test_server_log_says_why_no_reset_email_was_sent(client, caplog):
+    import logging
+    with caplog.at_level(logging.INFO, logger="app.auth.accounts"):
+        client.post("/api/v1/account/forgot-password", json={"email": "owner@neelthreads.example", "business": "acmecloud"})
+    assert "no account at AcmeCloud" in caplog.text and "ow***@neelthreads.example" in caplog.text
+    assert "owner@neelthreads.example" not in caplog.text

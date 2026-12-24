@@ -59,6 +59,7 @@ def send(email: Email) -> str:
         try:
             deliver(email)
             status = "sent"
+            logger.info("Email sent to %s: %s", _mask(email.to), email.subject)
         except Exception as exc:
             status, error = "failed", explain(exc)[:500]
             logger.warning("Email to %s (%s) failed: %s", _mask(email.to), email.kind, error)

@@ -4,6 +4,7 @@ Functions here change the database and return the Email to send; the API sends i
 answering, so a slow mail server never slows the page down, and the answer is the same whether or not an
 address has an account.
 """
+import logging
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Optional, Tuple
@@ -14,7 +15,9 @@ from app.auth.service import (COMMON_PASSWORDS, AccountLocked, AuthUser, _find_b
 from app.config import get_settings
 from app.database.connection import session_scope
 from app.database.models import STAFF_ROLES, Business, Customer
-from app.email.service import Email
+from app.email.service import Email, _mask
+
+logger = logging.getLogger(__name__)
 
 RESETS_PER_HOUR = 3            # reset emails per account per hour (more requests are quietly ignored)
 VERIFICATIONS_PER_HOUR = 3
@@ -77,9 +80,19 @@ def password_reset_email(email: str, base_url: str, business_id: Optional[str] =
     """
     with session_scope() as s:
         account = _find_by_email(s, email, business_id=business_id, staff=staff)
+        if staff:
+            who = "team account"
+        else:
+            asked_at = s.get(Business, business_id) if business_id else None
+            who = f"account at {asked_at.name if asked_at else business_id} (asked on its chat page)"
         if account is None or account.disabled_at is not None:
+            # Only in the server's log: the person asking gets the same answer either way.
+            logger.info("Forgot password: no %s for %s, so no email was sent. "
+                        "(Check which accounts use it: python -m scripts.email_status <email>)", who, _mask(email))
             return None
         if links.made_recently(s, account.id, "reset_password", timedelta(hours=1)) >= RESETS_PER_HOUR:
+            logger.info("Forgot password: %s already got %d reset emails this hour, so no email was sent.",
+                        _mask(email), RESETS_PER_HOUR)
             return None
         secret = links.create(s, account.id, "reset_password")
         business = _business_name(account)

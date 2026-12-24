@@ -423,6 +423,14 @@ python -m scripts.send_test_email you@gmail.com
 
 It sends one email and prints either `Sent.` or what went wrong in plain words (wrong App Password, port blocked, sender refused, key invalid).
 
+**An email didn't arrive?** Ask the app why:
+
+```bash
+python -m scripts.email_status you@gmail.com
+```
+
+It shows whether email is set up, every account that uses that address and the page where its **Forgot password?** link works, and the last emails the app tried to send there (sent, failed with the reason, or only logged). The commonest miss: "Forgot password?" on another business's chat page. `http://127.0.0.1:8000/` shows the default business, so an owner of a different business gets nothing there; on purpose, the page gives the same answer either way, so nobody can find out which emails have accounts. The server's terminal says it too: `Forgot password: no account at AcmeCloud ... so no email was sent`, with the address partly hidden.
+
 **Why Resend or Brevo for a live site:** many cloud hosts block outgoing SMTP on their cheaper plans (Render's free web services and Railway's Hobby plan both do), so `smtp` that works on your computer can time out once deployed. `resend` and `brevo` send over normal HTTPS, which is never blocked. For emails to land in inboxes rather than spam, send from an address on your own domain and add the SPF and DKIM records the provider shows you.
 
 Real emails are logged without their text, because the text contains one-time links. A mail service that's down never breaks the page: the failure is logged with its reason and the person can ask again.
@@ -702,7 +710,7 @@ See [Limitations and roadmap](#limitations-and-roadmap) for what is not covered 
 ## Testing
 
 ```bash
-pytest              # 284 offline tests with a fake model: no API key or network needed
+pytest              # 290 offline tests with a fake model: no API key or network needed
 pytest -m live      # 6 tests against the real Groq model (needs GROQ_API_KEY)
 
 # The same suite on Postgres (every test drops and re-creates the tables: use an empty test database)
@@ -721,7 +729,7 @@ TEST_DATABASE_URL=postgresql://postgres@localhost:5432/support_test pytest
 | `test_businesses.py` | Two businesses kept apart (sign-in, search, prompts, refusals, staff queues, currency), setup panel access, profile, documents, team rules, business sign-up, upgrading a single-business database |
 | `test_postgres.py` | Conversation memory in Postgres (runs only with `TEST_DATABASE_URL`) |
 | `test_accounts.py` | Forgot and reset password, change password, owner email confirmation, team invites, link expiry and reuse, no account enumeration, rate limits, SMTP sending, the test outbox |
-| `test_production.py` | Resend and Brevo sending, plain-language email errors, the test-email and production-check scripts, every unsafe production setting refused, security headers, the backup model |
+| `test_production.py` | Resend and Brevo sending, plain-language email errors, the test-email, email-status and production-check scripts, every unsafe production setting refused, security headers, the backup model |
 | `test_memory.py` | Conversations surviving a server restart |
 | `test_rag.py` | Loading, chunking, BM25 and the search tool |
 | `test_retrieval_eval.py` | Retrieval quality gate |
@@ -923,7 +931,7 @@ app/
 knowledge/                  AcmeCloud's starter documents (and the retrieval evals' source)
 demo_data/neel-threads/     the demo store's starter documents
 evals/                      retrieval question set, red-team messages
-scripts/                    check_connections, check_production, send_test_email, chat_cli, knowledge, set_password, create_staff, create_business
+scripts/                    check_connections, check_production, send_test_email, email_status, chat_cli, knowledge, set_password, create_staff, create_business
 tests/                      offline and live tests
 docs/                       screenshots
 Dockerfile, docker-compose.yml, docker-compose.postgres.yml
