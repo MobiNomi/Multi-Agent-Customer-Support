@@ -58,6 +58,20 @@ def main() -> int:
     except Exception as exc:
         ok = False
         print(f"[FAIL] groq      model={settings.llm_model}  {type(exc).__name__}: {exc}")
+    if settings.llm_fallback_model:
+        print(f"[ok]   backup    model={settings.llm_fallback_model} (used when the main model is busy)")
+    else:
+        print("[warn] backup    no LLM_FALLBACK_MODEL: when the main model is busy, customers wait")
+
+    from app.email.service import check as check_email
+    sending, detail = check_email()
+    if sending:
+        print(f"[ok]   email     {detail}")
+    elif settings.email_backend == "console":
+        print(f"[warn] email     {detail}. Set it up: python -m scripts.send_test_email you@example.com")
+    else:
+        ok = False
+        print(f"[FAIL] email     {detail}")
 
     return 0 if ok else 1
 

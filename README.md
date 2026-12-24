@@ -34,6 +34,7 @@ It includes a working chat website with customer accounts, a staff console where
 - [Guardrails and safety](#guardrails-and-safety)
 - [Testing](#testing)
 - [Configuration](#configuration)
+- [Going to production](#going-to-production)
 - [Running with Docker](#running-with-docker)
 - [Using Postgres](#using-postgres)
 - [Project structure](#project-structure)
@@ -393,7 +394,38 @@ All of it happens on one page, `/account`, which reads what to do from the link.
 
 ### Sending email
 
-On your own computer nothing is sent: `EMAIL_BACKEND=console` (the default) records each email, and in demo mode you can read them and click their links at **http://127.0.0.1:8000/dev/outbox**. To send real emails, set `EMAIL_BACKEND=smtp` and the `SMTP_*` settings in `.env`; any SMTP service works (Gmail with an app password is enough for a small pilot). Real emails are logged without their text, because the text contains one-time links. A mail server that's down never breaks the page: the failure is logged and the person can ask again.
+**Out of the box nothing is sent.** `EMAIL_BACKEND=console` (the default) only records each email; in demo mode you read them and click their links at **http://127.0.0.1:8000/dev/outbox**. If you signed up with your real email and nothing arrived, this is why.
+
+To send real emails, pick one:
+
+| `EMAIL_BACKEND` | Use it for | What you need |
+|---|---|---|
+| `smtp` | Your own computer, a small pilot | Any mail server. For Gmail: turn on 2-Step Verification, create an **App Password** at myaccount.google.com/apppasswords, and use it as `SMTP_PASSWORD` (your normal Gmail password won't work). About 500 emails a day |
+| `resend` | A live site | A free [Resend](https://resend.com) account (3,000 emails a month) and `RESEND_API_KEY`. Until you verify a domain, Resend only delivers to your own sign-up address |
+| `brevo` | A live site | A free [Brevo](https://www.brevo.com) account (300 emails a day), `BREVO_API_KEY`, and a sender address verified in Brevo |
+
+Gmail example for `.env`:
+
+```env
+EMAIL_BACKEND=smtp
+EMAIL_FROM=Support <you@gmail.com>
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USERNAME=you@gmail.com
+SMTP_PASSWORD=abcdabcdabcdabcd
+```
+
+Then check it before anything else:
+
+```bash
+python -m scripts.send_test_email you@gmail.com
+```
+
+It sends one email and prints either `Sent.` or what went wrong in plain words (wrong App Password, port blocked, sender refused, key invalid).
+
+**Why Resend or Brevo for a live site:** many cloud hosts block outgoing SMTP on their cheaper plans (Render's free web services and Railway's Hobby plan both do), so `smtp` that works on your computer can time out once deployed. `resend` and `brevo` send over normal HTTPS, which is never blocked. For emails to land in inboxes rather than spam, send from an address on your own domain and add the SPF and DKIM records the provider shows you.
+
+Real emails are logged without their text, because the text contains one-time links. A mail service that's down never breaks the page: the failure is logged with its reason and the person can ask again.
 
 ---
 
@@ -670,7 +702,7 @@ See [Limitations and roadmap](#limitations-and-roadmap) for what is not covered 
 ## Testing
 
 ```bash
-pytest              # 255 offline tests with a fake model: no API key or network needed
+pytest              # 284 offline tests with a fake model: no API key or network needed
 pytest -m live      # 6 tests against the real Groq model (needs GROQ_API_KEY)
 
 # The same suite on Postgres (every test drops and re-creates the tables: use an empty test database)
@@ -689,6 +721,7 @@ TEST_DATABASE_URL=postgresql://postgres@localhost:5432/support_test pytest
 | `test_businesses.py` | Two businesses kept apart (sign-in, search, prompts, refusals, staff queues, currency), setup panel access, profile, documents, team rules, business sign-up, upgrading a single-business database |
 | `test_postgres.py` | Conversation memory in Postgres (runs only with `TEST_DATABASE_URL`) |
 | `test_accounts.py` | Forgot and reset password, change password, owner email confirmation, team invites, link expiry and reuse, no account enumeration, rate limits, SMTP sending, the test outbox |
+| `test_production.py` | Resend and Brevo sending, plain-language email errors, the test-email and production-check scripts, every unsafe production setting refused, security headers, the backup model |
 | `test_memory.py` | Conversations surviving a server restart |
 | `test_rag.py` | Loading, chunking, BM25 and the search tool |
 | `test_retrieval_eval.py` | Retrieval quality gate |
@@ -703,8 +736,10 @@ All settings are read from environment variables or `.env` (see [`.env.example`]
 
 | Variable | Default | Description |
 |---|---|---|
+| `APP_ENV` | `development` | `production` makes the app refuse unsafe settings at start (see [Going to production](#going-to-production)) |
 | `GROQ_API_KEY` | none | Required to chat |
 | `LLM_MODEL` | `openai/gpt-oss-20b` | Any Groq model with tool calling |
+| `LLM_FALLBACK_MODEL` | none | Backup model used when the main one is rate-limited or down, e.g. `openai/gpt-oss-120b` |
 | `LLM_TEMPERATURE` | `0.0` | Model temperature |
 | `LLM_TIMEOUT` / `LLM_MAX_RETRIES` | `30` / `2` | Request timeout (seconds) and retries |
 | `DATABASE_URL` | SQLite at `data/support_system.db` | SQLite or Postgres URL (`postgres://...` and `postgresql://...` both work) |
@@ -716,8 +751,11 @@ All settings are read from environment variables or `.env` (see [`.env.example`]
 | `BUSINESS_SIGNUPS_PER_HOUR` | `3` | New businesses allowed per IP address per hour |
 | `DEFAULT_BUSINESS` | the oldest business | Link name of the business shown at `/` |
 | `REQUIRE_EMAIL_VERIFICATION` | `true` | Businesses that sign up on the web open once the owner confirms their email |
-| `EMAIL_BACKEND` | `console` | `console` records emails (shown at `/dev/outbox` in demo mode); `smtp` sends them |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_STARTTLS` | port `587`, STARTTLS on | Your mail server, for `EMAIL_BACKEND=smtp` |
+| `EMAIL_BACKEND` | `console` | `console` only records emails (shown at `/dev/outbox` in demo mode); `smtp`, `resend` or `brevo` send them |
+| `EMAIL_FROM` | `SMTP_FROM`, else `SMTP_USERNAME` | Who emails come from, e.g. `Support <help@yourshop.pk>` |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_STARTTLS` | port `587`, STARTTLS on | Your mail server, for `EMAIL_BACKEND=smtp` |
+| `RESEND_API_KEY` / `BREVO_API_KEY` | none | API key for `EMAIL_BACKEND=resend` / `brevo` |
+| `ALLOW_SQLITE_IN_PRODUCTION` | `false` | Allow a SQLite database in production (only on a permanent disk) |
 | `PUBLIC_BASE_URL` | the address of the request | The site address used in emailed links, e.g. `https://support.yourdomain.com` |
 | `KNOWLEDGE_DIR` | `knowledge/` | AcmeCloud's starter documents, also used by the retrieval evals |
 | `CHUNK_MAX_CHARS` / `CHUNK_OVERLAP` | `1200` / `150` | Chunk size limit and overlap |
@@ -739,6 +777,49 @@ All settings are read from environment variables or `.env` (see [`.env.example`]
 | `SQL_ECHO` | `false` | Log every SQL statement |
 
 Optional LangSmith tracing variables are listed in `.env.example`.
+
+---
+
+## Going to production
+
+Set `APP_ENV=production` on the server. The app then **refuses to start** while any setting is unsafe, and tells you which. Check your settings any time with:
+
+```bash
+python -m scripts.check_production
+```
+
+```
+[ok  ] AUTH_SECRET is a long random secret
+[MUST] Demo mode is off
+       Set DEMO_MODE=false. Demo mode lists accounts and their password on the sign-in pages and opens the test outbox.
+[MUST] Emails are really sent (password resets, confirmations, invites)
+       Set EMAIL_BACKEND to resend, brevo or smtp, with its key or SMTP settings. Test it with: python -m scripts.send_test_email you@example.com
+[ok  ] Guardrails are on
+[tip ] A backup AI model is set for busy times
+       Set LLM_FALLBACK_MODEL (for example openai/gpt-oss-120b), so customers still get answers when the main model's limit is reached.
+
+Not ready: 2 thing(s) to fix before going live.
+```
+
+`[MUST]` items stop a production start; `[tip ]` items are recommended.
+
+| Must be true in production | Why |
+|---|---|
+| `AUTH_SECRET` at least 32 random characters | It signs every sign-in; a short one can be guessed |
+| `DEMO_MODE=false`, `SEED_DEMO_DATA=false` | Demo accounts and their shared password must not exist on a live site |
+| `COOKIE_SECURE=true`, `PUBLIC_BASE_URL` starting `https://` | Sign-in cookies and emailed links only over HTTPS |
+| `EMAIL_BACKEND` is `smtp`, `resend` or `brevo`, with its key or password | Otherwise nobody can reset a password or confirm a business |
+| `EMAIL_FROM` is your real address | Mail from `example.com` is refused or lands in spam |
+| `GROQ_API_KEY` set | The assistant can't answer without it |
+| Postgres `DATABASE_URL` | Most hosts wipe local files on every deploy, which would delete a SQLite database. `ALLOW_SQLITE_IN_PRODUCTION=true` if your host gives you a permanent disk |
+| No `*` in `CORS_ORIGINS` | Any website could otherwise call the API with your customers' cookies |
+| `GUARDRAILS_ENABLED=true` | The protections against tricks and leaked personal data |
+
+Recommended too: `REQUIRE_EMAIL_VERIFICATION=true`, and a backup model.
+
+**Backup model.** With `LLM_FALLBACK_MODEL=openai/gpt-oss-120b`, a message that hits Groq's rate limit or an outage on the main model is answered by the backup instead of showing "busy". Other errors aren't retried on the backup, so real bugs still show up.
+
+**Security headers.** Every page is sent with `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin` and a `Permissions-Policy` that turns off camera, microphone and location. In production, `Strict-Transport-Security` tells browsers to use HTTPS only.
 
 ---
 
@@ -777,7 +858,8 @@ All times are stored in UTC. To move existing data from SQLite, start fresh on P
 app/
 ├── main.py                 FastAPI app: chat endpoint, history, health, pages
 ├── config.py               settings from environment / .env
-├── llm.py                  Groq client, created on first use
+├── llm.py                  Groq client, created on first use, with the backup model
+├── production.py           production safety checks; refuses to start with unsafe settings
 ├── memory.py               conversation memory (SQLite or Postgres checkpointer)
 ├── textnorm.py             cleans look-alike characters in model output
 ├── auth/
@@ -834,14 +916,14 @@ app/
 │   ├── action_tools.py     request_refund, cancel_order, update_email, get_my_requests
 │   └── knowledge_tools.py  search_knowledge_base
 ├── email/
-│   └── service.py          sending email (console outbox or SMTP)
+│   └── service.py          sending email (console outbox, SMTP, Resend or Brevo) and plain-language errors
 └── static/                 chat page (index.html, app.js), staff console (staff.html, staff.js),
                             setup panel (setup.html, setup.js), account page (account.html, account.js),
                             styles.css, fonts/
 knowledge/                  AcmeCloud's starter documents (and the retrieval evals' source)
 demo_data/neel-threads/     the demo store's starter documents
 evals/                      retrieval question set, red-team messages
-scripts/                    check_connections, chat_cli, knowledge, set_password, create_staff, create_business
+scripts/                    check_connections, check_production, send_test_email, chat_cli, knowledge, set_password, create_staff, create_business
 tests/                      offline and live tests
 docs/                       screenshots
 Dockerfile, docker-compose.yml, docker-compose.postgres.yml
@@ -853,16 +935,16 @@ Dockerfile, docker-compose.yml, docker-compose.postgres.yml
 
 Current limitations:
 
-- **No email checks.** Sign-up doesn't send a confirmation email, so someone could register an address that isn't theirs. Forgotten passwords are reset with `scripts/set_password.py`, not by email.
+- **Customer emails aren't confirmed.** Business owners confirm their email, but a customer signing up in the chat could use an address that isn't theirs. Order number plus a one-time code (planned) will fix this for shops.
 - **Simple rate limits.** Wrong-password lockout is per account. The per-IP limit covers sign-ups only, and lives in the server's memory, so it resets on restart and isn't shared between several servers. Behind a proxy, every request appears to come from the proxy's IP address.
 - **Guardrails are rule-based.** The input guard catches common override phrasings, not every possible one; subtler attempts rely on the agents' instructions and the output guard. Masking covers the listed number formats only. Refund-claim detection matches common phrasings and could miss unusual wording.
 - **Rate limits live in memory.** They reset when the server restarts and aren't shared between several server processes.
 - **Keyword search only.** BM25 can miss questions phrased very differently from the documents. Embedding-based or hybrid search would handle this better.
 - **Updates arrive by polling.** The chat page checks for support messages every 8 seconds and the staff console refreshes every 10 seconds; there are no push notifications (WebSockets) or emails yet.
 - **One approval step.** Any team member of the business can approve any of its refunds; there are no amount limits or second approvers yet.
-- **Emails are plain text.** There are no HTML email templates or delivery tracking yet; on your own computer they go to the test outbox instead of being sent.
+- **Emails are plain text.** There are no HTML templates or delivery tracking (bounces, opens) yet. Emails are sent once, in the background; a failed one is logged, not retried.
 - **Documents are text only.** Uploads accept `.md` and `.txt`; PDF and Word files need converting first, and there's no import from a website yet.
-- **Business sign-up isn't verified.** Anyone can create a business (rate-limited); there's no email confirmation or plan/billing for businesses.
+- **No plans or billing for businesses.** Anyone can create a business (rate-limited, and it stays closed until the owner confirms their email); there's no paid plan or usage limit per business.
 - **No store connection yet.** Orders and payments are in this app's database; there's no Shopify or WooCommerce sync.
 - **Email changes aren't verified.** The new address gets no confirmation email before it becomes the sign-in email.
 - **Groq's free tier is small.** It allows about 8,000 tokens a minute, roughly two to four chat messages. When it runs out, customers get a polite "try again in a minute" (status `503`), not an error page. Busy businesses need Groq's paid tier.
@@ -874,12 +956,13 @@ Planned:
 - [x] Guardrails: masking, override detection, off-topic and unsafe refusals, rate and ticket limits, output checks, red-team tests
 - [x] Customer sign-in with hashed passwords, signed session tokens and lockout
 - [x] Self-service sign-up
-- [ ] Email confirmation and password reset by email
 - [ ] Hybrid retrieval (BM25 + embeddings) and a larger evaluation set
 - [ ] Fake data generator with hundreds of customers, orders and payments
 - [x] Actions with confirmation (refund, cancel order, change email) and a staff console with an approval queue and ticket inbox
 - [x] Several businesses on one system, an owner setup panel (profile, documents, team) and Postgres support
 - [x] Accounts by email: password reset, change password, owner email confirmation, team invites
+- [x] Production safety: real email (SMTP, Resend, Brevo), settings check that blocks unsafe starts, backup AI model, security headers
+- [ ] Customer data download and delete, and automatic deletion of old chats
 - [ ] Shopify and WooCommerce connection, an embeddable chat box, and customer sign-in with order number plus a one-time code
 - [ ] Notifications (email or push) for staff and customers, and live takeover of a chat by staff
 - [ ] Feedback on replies and an analytics dashboard, including questions the bot couldn't answer

@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from app.business.service import profile_for_state
 from app.graph.history import latest_user_text, transcript
 from app.graph.state import SupportState
-from app.llm import get_llm
+from app.llm import get_llm, with_backup
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +68,7 @@ def supervisor_router_node(state: SupportState) -> dict:
     user_block = (f"Earlier conversation:\n{context}\n\n" if context else "") + f"Latest message: {latest}"
 
     # Outside the try: a missing API key must surface as a configuration error, not a silent fallback.
-    router = get_llm().with_structured_output(RoutingDecision)
+    router = with_backup(get_llm(), lambda model: model.with_structured_output(RoutingDecision))
     profile = profile_for_state(state)
     try:
         decision: RoutingDecision = router.invoke([SystemMessage(content=router_prompt(profile.name, profile.about)),

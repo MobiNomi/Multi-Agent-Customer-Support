@@ -4,7 +4,7 @@ from app.business.service import TONES, BusinessProfile, profile_for_state
 from app.config import get_settings
 from app.graph.history import current_turn_tool_rounds, history_for_llm
 from app.graph.state import SupportState
-from app.llm import get_llm
+from app.llm import get_llm, with_backup
 from app.tools.action_tools import cancel_order, get_my_requests, request_refund, update_email
 from app.tools.db_tools import create_support_ticket, get_customer_details, get_order_payments
 from app.tools.knowledge_tools import search_knowledge_base
@@ -104,7 +104,8 @@ def _run_agent(agent_name: str, state: SupportState) -> dict:
     # This stops search loops long before the graph's hard step limit is reached.
     out_of_tools = current_turn_tool_rounds(messages) >= get_settings().max_tool_rounds
     tools = AGENT_TOOLS[agent_name]
-    llm = get_llm().bind_tools(tools, tool_choice="none") if out_of_tools else get_llm().bind_tools(tools)
+    llm = with_backup(get_llm(), lambda model: model.bind_tools(tools, tool_choice="none") if out_of_tools
+                      else model.bind_tools(tools))
 
     profile = profile_for_state(state)
     system_text = (f"{agent_prompt(agent_name, profile.name)}\n\n{business_context(profile)}\n\n{COMMON_RULES}\n"

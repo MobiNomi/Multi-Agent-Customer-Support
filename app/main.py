@@ -43,6 +43,7 @@ from app.guardrails.notes import record as record_guardrails
 from app.guardrails.sensitive import mask_sensitive
 from app.llm import LLMNotConfiguredError, model_unavailable
 from app.memory import open_checkpointer
+from app.production import enforce as enforce_production
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s - %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)   # don't log every Groq HTTP call
@@ -53,8 +54,12 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
     settings = get_settings()
+    enforce_production(settings)          # APP_ENV=production: refuse to start with unsafe settings
+    init_db()
+    if settings.email_backend == "console":
+        logger.warning("Emails are NOT being sent (EMAIL_BACKEND=console). Read them at /dev/outbox, or set up "
+                       "real sending: python -m scripts.send_test_email you@example.com explains how.")
     if settings.seed_demo_data and seed_if_empty():
         logger.info("Empty database: loaded demo data")
     if settings.demo_mode and ensure_demo_passwords():
@@ -92,13 +97,27 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Multi-Agent Customer Support System",
     description="Customer support API powered by LangGraph and Groq.",
-    version="2.1.0",
+    version="2.2.0",
     lifespan=lifespan,
 )
 
 if get_settings().cors_origins:  # only needed when the chat UI is hosted on another domain
     app.add_middleware(CORSMiddleware, allow_origins=list(get_settings().cors_origins),
                        allow_methods=["GET", "POST"], allow_headers=["*"])
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Standard browser protections on every response (pages can still set their own, stricter ones)."""
+    response = await call_next(request)
+    headers = response.headers
+    headers.setdefault("X-Content-Type-Options", "nosniff")            # don't guess file types
+    headers.setdefault("X-Frame-Options", "DENY")                      # no framing by other sites (clickjacking)
+    headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if get_settings().is_production:                                   # browsers: always use HTTPS for this site
+        headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
+
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 app.include_router(actions_api.router)

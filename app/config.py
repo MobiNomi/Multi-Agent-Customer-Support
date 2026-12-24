@@ -80,10 +80,19 @@ class Settings:
     smtp_port: int
     smtp_username: Optional[str]
     smtp_password: Optional[str]
-    smtp_from: str
+    smtp_from: str            # the From address for every email (EMAIL_FROM; SMTP_FROM still works)
     smtp_starttls: bool
     public_base_url: Optional[str]
     cors_origins: tuple
+    app_env: str              # development or production (production refuses unsafe settings at startup)
+    resend_api_key: Optional[str]
+    brevo_api_key: Optional[str]
+    llm_fallback_model: Optional[str]
+    allow_sqlite_in_production: bool
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env == "production"
 
 
 @lru_cache(maxsize=1)
@@ -129,8 +138,23 @@ def get_settings() -> Settings:
         smtp_port=int(os.getenv("SMTP_PORT", "587")),
         smtp_username=os.getenv("SMTP_USERNAME") or None,
         smtp_password=os.getenv("SMTP_PASSWORD") or None,
-        smtp_from=os.getenv("SMTP_FROM") or "no-reply@example.com",
+        smtp_from=_email_from(),
         smtp_starttls=_bool(os.getenv("SMTP_STARTTLS"), True),
         public_base_url=(os.getenv("PUBLIC_BASE_URL") or "").rstrip("/") or None,
         cors_origins=tuple(o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()),
+        app_env=(os.getenv("APP_ENV") or "development").strip().lower(),
+        resend_api_key=os.getenv("RESEND_API_KEY") or None,
+        brevo_api_key=os.getenv("BREVO_API_KEY") or None,
+        llm_fallback_model=(os.getenv("LLM_FALLBACK_MODEL") or "").strip() or None,
+        allow_sqlite_in_production=_bool(os.getenv("ALLOW_SQLITE_IN_PRODUCTION"), False),
     )
+
+
+def _email_from() -> str:
+    """EMAIL_FROM, else SMTP_FROM, else the SMTP username when it's an address (Gmail sends only "from" the
+    account you sign in with), else a placeholder that production mode rejects."""
+    for value in (os.getenv("EMAIL_FROM"), os.getenv("SMTP_FROM")):
+        if value and value.strip():
+            return value.strip()
+    username = (os.getenv("SMTP_USERNAME") or "").strip()
+    return username if "@" in username else "no-reply@example.com"

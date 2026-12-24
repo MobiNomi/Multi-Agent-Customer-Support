@@ -1,7 +1,8 @@
 """LLM connection. Built lazily, so importing the app never needs an API key."""
+import logging
 import math
 from functools import lru_cache
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from langchain_groq import ChatGroq
 
@@ -24,8 +25,52 @@ def get_llm() -> ChatGroq:
         model=settings.llm_model,
         temperature=settings.llm_temperature,
         timeout=settings.llm_timeout,
-        max_retries=settings.llm_max_retries,
+        # With a backup model, don't sit waiting out the main model's rate limit: switch straight away.
+        max_retries=0 if _backup_model_name(settings) else settings.llm_max_retries,
     )
+
+
+def _backup_model_name(settings) -> Optional[str]:
+    name = settings.llm_fallback_model
+    return name if name and name != settings.llm_model else None
+
+
+@lru_cache(maxsize=1)
+def get_fallback_llm() -> Optional[ChatGroq]:
+    """The backup model (LLM_FALLBACK_MODEL), or None. Same provider and key; its own usage limits."""
+    settings = get_settings()
+    name = _backup_model_name(settings)
+    if not name or not settings.groq_api_key:
+        return None
+    return ChatGroq(api_key=settings.groq_api_key, model=name, temperature=settings.llm_temperature,
+                    timeout=settings.llm_timeout, max_retries=settings.llm_max_retries)
+
+
+logger = logging.getLogger(__name__)
+
+
+class _WithBackup:
+    """Ask the main model; if it's busy or unreachable, ask the backup model the same thing."""
+
+    def __init__(self, main, backup):
+        self.main, self.backup = main, backup
+
+    def invoke(self, *args, **kwargs):
+        try:
+            return self.main.invoke(*args, **kwargs)
+        except Exception as exc:
+            if model_unavailable(exc) is None:
+                raise
+            logger.warning("Main AI model unavailable (%s); answering with the backup model", type(exc).__name__)
+            return self.backup.invoke(*args, **kwargs)
+
+
+def with_backup(main, build: Callable):
+    """build(model) turns a chat model into what a node needs (tools bound, structured output). Returns that,
+    for the main model, falling back to the backup model when one is configured."""
+    runnable = build(main)
+    backup = get_fallback_llm()
+    return _WithBackup(runnable, build(backup)) if backup is not None else runnable
 
 
 def check_llm() -> str:
