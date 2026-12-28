@@ -9,7 +9,8 @@ Everything except sign-up needs an owner session (the staff console cookie, role
 """
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from app.api.account import base_url
@@ -18,7 +19,7 @@ from app.auth import accounts
 from app.auth.dependencies import STAFF_COOKIE_NAME, get_current_owner
 from app.auth.service import AuthUser, EmailTaken, authenticate, validate_registration
 from app.auth.session import start_session
-from app.business import knowledge, team
+from app.business import extract, knowledge, team
 from app.business.service import (CURRENCIES, TONES, BusinessNotFound, SlugTaken, create_business, get_profile,
                                   update_profile, validate_slug)
 from app.config import get_settings
@@ -286,6 +287,53 @@ def add_document(body: DocIn, owner: AuthUser = Depends(get_current_owner)):
                                   source=body.source or "editor", author=owner.name)
     except knowledge.KnowledgeError as exc:
         _bad(exc)
+
+
+class ExtractedDoc(BaseModel):
+    title: str
+    body: str = Field(..., description="The text as markdown: `## ` lines are sections.")
+    kind: str = Field(..., description="pdf, word or text")
+    source: str = Field(..., description="The file's name, to send back as `source` when saving.")
+    words: int
+    pages: Optional[int] = None
+    sections: List[str]
+    warnings: List[str] = Field(..., description="What to check in the preview, in plain words.")
+
+
+async def _read_upload(request: Request, limit: int) -> bytes:
+    """The request body, refusing anything bigger than `limit` without reading it all."""
+    too_big = HTTPException(status_code=413, detail=f"The file is too big. The limit is {limit // 1024 // 1024} MB.")
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > limit:
+        raise too_big
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise too_big
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+@router.post("/knowledge/extract", response_model=ExtractedDoc,
+             openapi_extra={"requestBody": {"required": True, "content": {
+                 "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}})
+async def extract_document(request: Request, filename: str = Query(..., min_length=1, max_length=200),
+                           owner: AuthUser = Depends(get_current_owner)):
+    """Read the text out of a PDF, Word (.docx), .txt or .md file, for the owner to check. Nothing is saved:
+    send the checked text to POST /knowledge (with the file's name as `source`) to add it. Send the file's
+    bytes as the request body and its name as `?filename=`."""
+    allowed, retry_after = request.app.state.extract_limiter.hit(owner.business_id)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="You've uploaded a lot of files in the last few minutes. "
+                            "Wait a little, then try again.", headers={"Retry-After": str(retry_after)})
+    data = await _read_upload(request, extract.MAX_FILE_BYTES)
+    try:
+        result = await run_in_threadpool(extract.extract, filename, data)
+    except extract.ExtractError as exc:
+        _bad(exc)
+    return ExtractedDoc(title=result.title, body=result.body, kind=result.kind, source=filename.strip()[:200],
+                        words=result.words, pages=result.pages, sections=result.sections, warnings=result.warnings)
 
 
 @router.get("/knowledge/{doc_id}", response_model=DocDetail)

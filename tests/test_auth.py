@@ -269,7 +269,8 @@ def test_registration_can_be_turned_off(anon, monkeypatch):
     monkeypatch.setenv("REGISTRATION_ENABLED", "false")
     config.get_settings.cache_clear()
     assert register(anon).status_code == 403
-    assert anon.get("/api/v1/auth/options").json() == {"registration_enabled": False, "business_signup_enabled": True}
+    assert anon.get("/api/v1/auth/options").json() == {"registration_enabled": False, "business_signup_enabled": True,
+                                                       "chat_retention_days": 180}
 
 
 def test_new_customer_only_sees_their_own_data(anon, fake_llm):

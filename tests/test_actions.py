@@ -460,9 +460,20 @@ def test_sara_has_a_duplicate_charge_she_can_get_refunded(client, fake_llm):
     fake_llm.agent_replies = [
         tool_call("get_order_payments", {"order_id": "ORD-1035"}),
         tool_call("request_refund", {"transaction_id": "TXN-9002", "reason": "Charged twice"}, call_id="c2"),
-        AIMessage(content="TXN-9002 is a duplicate. Press Confirm below to send the refund request."),
+        AIMessage(content="TXN-9002 is a duplicate. Duplicate charges are refunded in full."),
     ]
     data = client.post("/api/v1/chat", json={"message": "I was charged twice for order ORD-1035"}).json()
+    session_id = data["session_id"]
+    assert data["actions"] == []                                  # a report, not a request: Sara decides
+    assert "change_not_requested" in [g["kind"] for g in data["guardrails"]]
+    assert payment_status("TXN-9002") == "Duplicate"
+
+    fake_llm.agent_replies = [
+        tool_call("request_refund", {"transaction_id": "TXN-9002", "reason": "Charged twice"}, call_id="c3"),
+        AIMessage(content="I've prepared the refund request. Press Confirm below to send it to our billing team."),
+    ]
+    data = client.post("/api/v1/chat", json={"message": "Please refund the duplicate one",
+                                             "session_id": session_id}).json()
     action = data["actions"][0]
     assert action["summary"] == "Refund $2,500.00 for duplicate payment TXN-9002 on order ORD-1035"
     client.post(f"/api/v1/actions/{action['id']}/confirm")

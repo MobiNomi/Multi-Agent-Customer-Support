@@ -60,6 +60,9 @@ def checks(s: Settings) -> List[Check]:
         Check(bool(s.llm_fallback_model), "A backup AI model is set for busy times",
               "Set LLM_FALLBACK_MODEL (for example openai/gpt-oss-120b), so customers still get answers when "
               "the main model's limit is reached.", required=False),
+        Check(s.chat_retention_days > 0, "Old chats are deleted automatically",
+              "Set CHAT_RETENTION_DAYS (for example 180) so chats aren't kept forever. Keeping personal data "
+              "only as long as needed is part of most privacy laws.", required=False),
     ]
 
 

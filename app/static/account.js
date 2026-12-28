@@ -3,8 +3,9 @@
    What to show comes after the # in the address, which browsers never send to the server:
      #forgot=customer&business=<slug>   #forgot=team
      #reset=<secret>   #verify=<secret>   #invite=<secret>
-     #change=customer  #change=team
-   Secrets are read once and then removed from the address bar. */
+     #change=customer  #change=team   #account=customer (password, download my data, delete my account)
+   Secrets are removed from the address bar straight away, and kept in this tab's sessionStorage so a
+   reload still works. */
 (() => {
   "use strict";
 
@@ -12,7 +13,21 @@
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const panel = document.getElementById("panel");
   const params = new URLSearchParams(window.location.hash.slice(1));
-  if (["reset", "verify", "invite"].some((k) => params.has(k))) history.replaceState(null, "", "/account");
+  const LINK_KINDS = ["reset", "verify", "invite"];
+  const saved = {      // sessionStorage can be blocked: never let that break the page
+    get() { try { return JSON.parse(sessionStorage.getItem("account-link")); } catch { return null; } },
+    set(v) { try { sessionStorage.setItem("account-link", JSON.stringify(v)); } catch { /* ignore */ } },
+    clear() { try { sessionStorage.removeItem("account-link"); } catch { /* ignore */ } },
+  };
+  let emailLink = null;
+  const kindInAddress = LINK_KINDS.find((k) => params.has(k));
+  if (kindInAddress) {
+    emailLink = { kind: kindInAddress, token: params.get(kindInAddress) };
+    saved.set(emailLink);
+    history.replaceState(null, "", "/account");
+  } else if (!window.location.hash) {
+    emailLink = saved.get();          // the page was reloaded after the address bar was cleaned
+  }
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -79,6 +94,7 @@
   }
 
   function done(title, text, href, label) {
+    saved.clear();
     view(title, text);
     const go = el("a", "btn-primary btn-link", label);
     go.href = href;
@@ -86,11 +102,32 @@
     go.focus();
   }
 
-  // A dead reset link could be a customer's or a team member's, so offer both ways to ask again.
-  function linkProblem(detail) {
-    view("This link doesn't work any more", `${detail || "It has expired or was already used."} `
-      + "Go back to your sign-in page and press \"Forgot password?\" to get a new one.");
-    panel.append(linkLine("Customers: ", "your shop's help page", "/"), linkLine("Support teams: ", "team sign-in", "/staff"));
+  // A link that doesn't work: say why, and offer a fresh one by email when we can.
+  function linkProblem(title, dead, token, purpose) {
+    view(title, (dead && dead.detail) || "This link doesn't work any more.");
+    if (dead && dead.can_renew) {
+      const again = el("button", "btn-primary", "Email me a new link");
+      again.type = "button";
+      const note = el("p", "login-text");
+      note.setAttribute("role", "status");
+      again.addEventListener("click", async () => {
+        again.disabled = true;
+        try {
+          const res = await post("/api/v1/account/links/renew", { token, purpose });
+          note.textContent = (res.data && res.data.detail) || res.detail || "That didn't work. Try again.";
+          if (res.ok && res.data.sent) { again.textContent = "Sent"; saved.clear(); return; }
+        } catch { note.textContent = "Can't reach the server. Check your connection and try again."; }
+        again.disabled = false;
+      });
+      panel.append(again, note);
+      again.focus();
+    }
+    if (dead && dead.sign_in) {
+      panel.append(linkLine("", "Go to sign-in", dead.sign_in));
+    } else {
+      panel.append(el("p", "switch-line", "Customers: open your shop's help page and press \"Forgot password?\"."),
+        linkLine("Support teams: ", "team sign-in", "/staff"));
+    }
   }
 
   // A choose-a-password form used by reset and invite.
@@ -117,7 +154,7 @@
 
   async function checkLink(token, purpose) {
     const res = await post("/api/v1/account/links/check", { token, purpose });
-    return res.ok ? res.data : { problem: res.detail };
+    return res.ok ? res.data : { problem: true, dead: res.data };
   }
 
   // ---------- forgot password ----------
@@ -173,12 +210,12 @@
 
   async function reset(token) {
     const info = await checkLink(token, "reset_password");
-    if (info.problem) { linkProblem(info.problem); return; }
+    if (info.problem) { linkProblem("This link doesn't work any more", info.dead, token, "reset_password"); return; }
     view("Choose a new password", `For ${info.name} (${info.email_hint}) at ${info.business_name}. `
       + "This also signs you out everywhere else.");
     const [form, pw] = newPasswordForm("Save new password", async (password, err) => {
       const res = await post("/api/v1/account/reset-password", { token, password });
-      if (res.status === 410) { linkProblem(res.detail); return; }
+      if (res.status === 410) { reset(token); return; }
       if (!res.ok) { showError(err, res.detail || "That didn't work. Try again."); return; }
       done("Password changed", res.data.detail, res.data.redirect, "Continue");
     });
@@ -188,13 +225,7 @@
 
   async function verify(token) {
     const info = await checkLink(token, "verify_email");
-    if (info.problem) {
-      view("This link doesn't work any more", `${info.problem} Sign in to the setup panel to send a new one.`);
-      const a = el("a", "btn-primary btn-link", "Open the setup panel");
-      a.href = "/setup";
-      panel.append(a);
-      return;
-    }
+    if (info.problem) { linkProblem("This link doesn't work any more", info.dead, token, "verify_email"); return; }
     view(`Confirm your email for ${info.business_name}`,
       `Press the button to confirm ${info.email_hint} and open your help page to customers.`);
     const form = el("form", "login-form");
@@ -218,13 +249,13 @@
 
   async function invite(token) {
     const info = await checkLink(token, "invite");
-    if (info.problem) { view("This invite doesn't work any more", `${info.problem} Ask the business owner to send you a new invite.`); return; }
+    if (info.problem) { linkProblem("This invite doesn't work any more", info.dead, token, "invite"); return; }
     const role = info.role === "owner" ? "an owner" : "a support agent";
     view(`Join ${info.business_name}`, `Hi ${info.name}. You've been invited as ${role}. Choose a password for `
       + `${info.email_hint}; you'll use it to sign in to the support console.`);
     const [form, pw] = newPasswordForm("Join the team", async (password, err) => {
       const res = await post("/api/v1/account/accept-invite", { token, password });
-      if (res.status === 410) { view("This invite doesn't work any more", res.detail); return; }
+      if (res.status === 410) { invite(token); return; }
       if (!res.ok) { showError(err, res.detail || "That didn't work. Try again."); return; }
       done("You're in", res.data.detail, res.data.redirect, "Open the support console");
     });
@@ -275,16 +306,87 @@
     });
   }
 
+  // ---------- your account: password, download my data, delete my account ----------
+
+  function section(title, text) {
+    const box = el("section", "account-section");
+    box.append(el("h2", "account-section-title", title));
+    if (text) box.append(el("p", "login-text", text));
+    return box;
+  }
+
+  async function myAccount() {
+    const me = await fetch(`${API}/api/v1/auth/me`);
+    if (!me.ok) {
+      view("Sign in first", "Sign in on your shop's help page, then open Account again.");
+      return;
+    }
+    const account = await me.json();
+    const back = account.business ? `/b/${account.business.slug}` : "/";
+    const shop = account.business ? account.business.name : "this business";
+    document.getElementById("brand").href = back;
+    let keepDays = 0;
+    try { keepDays = (await (await fetch(`${API}/api/v1/auth/options`)).json()).chat_retention_days || 0; } catch { /* fine */ }
+    view("Your account", `${account.name} (${account.email}) at ${shop}.`);
+
+    const pw = section("Password", "Change the password you sign in with.");
+    const change = el("a", "btn-quiet btn-link", "Change my password");
+    change.href = "/account#change=customer";
+    pw.append(change);
+
+    const dl = section("Download my data", "A file with your account details, orders, payments, tickets, "
+      + "requests and chats." + (keepDays ? ` Chats are deleted automatically ${keepDays} days after the last message.` : ""));
+    const get = el("a", "btn-quiet btn-link", "Download my data");
+    get.href = `${API}/api/v1/auth/my-data`;
+    get.setAttribute("download", "");
+    dl.append(get);
+
+    const del = section("Delete my account", `This deletes your account, your chats, your tickets and any `
+      + `requests still waiting. ${shop} keeps records of past orders and payments for its accounts, without `
+      + "your name or email. This can't be undone.");
+    const form = el("form", "login-form");
+    form.noValidate = true;
+    const [f1, password] = passwordField("delete-password", "Your password", "current-password");
+    const sure = el("label", "check-line");
+    const box = el("input");
+    box.type = "checkbox"; box.id = "delete-sure";
+    sure.append(box, " I understand this can't be undone");
+    const err = errorLine();
+    const go = button("Delete my account");
+    go.classList.add("btn-danger");
+    form.append(f1, sure, err, go);
+    del.append(form);
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      err.hidden = true;
+      if (!password.value) { showError(err, "Enter your password."); password.focus(); return; }
+      if (!box.checked) { showError(err, "Tick the box to confirm."); box.focus(); return; }
+      go.disabled = true;
+      try {
+        const res = await post("/api/v1/auth/delete-account", { password: password.value });
+        if (!res.ok) { showError(err, res.detail || "That didn't work. Try again."); return; }
+        done("Account deleted", res.data.detail, res.data.redirect, "Back to the help page");
+      } catch { showError(err, "Can't reach the server. Check your connection and try again."); }
+      finally { go.disabled = false; }
+    });
+
+    panel.append(pw, dl, del, linkLine("", "Back to the chat", back));
+  }
+
   // ---------- start ----------
 
   const start = () => {
-    if (params.has("reset")) return reset(params.get("reset"));
-    if (params.has("verify")) return verify(params.get("verify"));
-    if (params.has("invite")) return invite(params.get("invite"));
+    if (emailLink && emailLink.kind === "reset") return reset(emailLink.token);
+    if (emailLink && emailLink.kind === "verify") return verify(emailLink.token);
+    if (emailLink && emailLink.kind === "invite") return invite(emailLink.token);
     if (params.has("change")) return change(params.get("change"));
+    if (params.has("account")) return myAccount();
     if (params.has("forgot")) return forgot(params.get("forgot"), params.get("business"));
     view("Nothing to do here", "This page opens from a link in an email, or from the sign-in pages.");
     panel.append(linkLine("", "Go to the help page", "/"));
   };
+  // A new link opened in a tab that already shows this page only changes the part after the #, which doesn't
+  // reload the page by itself: start again so the new link is used.
+  window.addEventListener("hashchange", () => window.location.reload());
   Promise.resolve(start()).catch(() => view("Something went wrong", "Can't reach the server. Check your connection and reload the page."));
 })();

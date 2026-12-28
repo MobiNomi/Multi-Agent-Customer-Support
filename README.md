@@ -1,6 +1,6 @@
 # Multi-Agent Customer Support
 
-An AI customer support system in which a team of specialised agents answers customer questions and solves problems. The agents look up real records and the company's own documents, cite their sources, propose fixes such as refunds that the customer confirms with one click, and hand over to a human when they should.
+An AI customer support system in which a team of specialised agents answers customer questions and solves problems. The agents look up real records and the company's own documents, cite their sources, prepare fixes such as refunds when the customer asks for them (the customer confirms with one click), and hand over to a human when they should.
 
 One installation serves **many businesses**. Each business gets its own help page for customers, its own documents, team and data, and an owner **setup panel** where they describe the business, upload their policies and invite their team, with no developer needed. Two fictional demo businesses are included: **AcmeCloud**, a software company (USD), and **Neel Threads**, a Pakistani online clothing store (PKR).
 
@@ -10,7 +10,7 @@ It includes a working chat website with customer accounts, a staff console where
 ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-multi--agent-1C3C3C)
 ![Groq](https://img.shields.io/badge/LLM-Groq-F55036)
-![Tests](https://img.shields.io/badge/tests-263-2EA44F)
+![Tests](https://img.shields.io/badge/tests-340-2EA44F)
 ![Postgres](https://img.shields.io/badge/DB-SQLite%20%7C%20Postgres-336791?logo=postgresql&logoColor=white)
 
 ![Chat page with a Technical desk reply and the "Behind this reply" panel](docs/chat-page.png)
@@ -28,6 +28,7 @@ It includes a working chat website with customer accounts, a staff console where
 - [Actions and the staff console](#actions-and-the-staff-console)
 - [Businesses and the setup panel](#businesses-and-the-setup-panel)
 - [Accounts and email](#accounts-and-email)
+- [Your data and privacy](#your-data-and-privacy)
 - [API](#api)
 - [Knowledge base and RAG](#knowledge-base-and-rag)
 - [Demo data](#demo-data)
@@ -52,7 +53,7 @@ A customer types a question into the chat page. Behind it, an AI team handles th
   - **Technical**: API errors, login problems, sync and performance issues.
   - **General**: plans, features, accounts, privacy, everything else.
 - **Tools** let the agents act instead of guess. They can search the company documents, check the customer's account and payments, and open support tickets.
-- **Actions with confirmation**: agents can propose a refund, an order cancellation or a new sign-in email. Nothing changes until the customer presses **Confirm**, and refunds also need a staff member's approval.
+- **Actions with confirmation**: when the customer asks, agents prepare a refund, an order cancellation or a new sign-in email. Nothing changes until the customer presses **Confirm**, and refunds also need a staff member's approval. The AI never starts a refund by itself: "I was charged twice" gets the facts and the policy, and the customer decides.
 - **Staff console** at `/staff`: support staff approve or reject refunds and answer tickets. Their decisions and replies appear in the customer's chat as messages from the support team.
 - **Human handoff**: when a customer asks for a person or is very upset, the system opens an escalated ticket and tells them their ticket number.
 - **Many businesses, one system**: each business has its own help page at `/b/<link-name>`, and its customers, documents, requests and team are never visible to any other business.
@@ -65,7 +66,8 @@ Main features:
 | Multi-agent routing | A supervisor classifies every message and sends it to the right specialist, using earlier turns to understand short follow-ups like "yes, do it". |
 | Retrieval-augmented answers | Agents answer policy, pricing and how-to questions only from the company's documents, and cite the section they used. |
 | Account tools | Agents read the customer's orders and payments and open tickets in the database. |
-| Actions with confirmation | Agents propose refunds, order cancellations and email changes. The customer confirms with a button; refunds then wait for staff approval. The AI never changes an account by itself. |
+| Actions with confirmation | Agents prepare refunds, order cancellations and email changes, only when the customer asks for them (checked in code). The customer confirms with a button; refunds then wait for staff approval. The AI never changes an account by itself. |
+| Customer data | Customers download everything kept about them as one file, or delete their account after typing their password. Chats are deleted automatically 180 days after the last message (`CHAT_RETENTION_DAYS`). |
 | Staff console | A separate page for support staff: a refund approval queue and a ticket inbox, each with the customer's details and the full conversation. Approvals, rejections and replies reach the customer's chat within seconds. |
 | Customer accounts | Customers create an account or sign in with email and password. Passwords are stored as Argon2 hashes, sessions use signed tokens in an HttpOnly cookie, accounts lock after 5 wrong passwords, and sign-ups are rate-limited. |
 | Guardrails | Plain-code safety checks hide card, CNIC and password numbers before anything is sent or saved, stop instruction-override attempts, refuse off-topic requests, limit tickets, and fix replies that cite unread documents or claim refunds were paid. |
@@ -78,7 +80,7 @@ Main features:
 | Loop protection | Agents get a limited number of tool rounds per message and can't repeat identical calls. |
 | Measured retrieval | A set of 38 customer questions scores the search quality, and a test fails if it gets worse. |
 | SQLite or Postgres | SQLite out of the box; set `DATABASE_URL` to Postgres and both the business data and the conversations move there. The whole test suite also runs on Postgres. |
-| Offline tests | 255 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
+| Offline tests | 340 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
 
 ---
 
@@ -116,11 +118,10 @@ Example: Ali (customer `CUS-1001`) writes *"I was charged twice for ORD-1034."*
 3. **Routing.** The router classifies the message as *billing* (with a confidence score) and passes it to the Billing agent.
 4. **Tools.** The Billing agent:
    - checks the payments on ORD-1034 and finds two $149 payments, one marked *Duplicate* (`TXN-8922`);
-   - searches the knowledge base for the duplicate-charge and refund policy;
-   - prepares a refund request for `TXN-8922`. This changes nothing yet: it only creates a pending request.
-5. **Reply.** The agent answers only from the tool results and cites its sources, for example `[Refund policy > Duplicate charges and billing errors]`.
+   - searches the knowledge base for the duplicate-charge and refund policy.
+5. **Reply.** The agent answers only from the tool results and cites its sources: *"TXN-8922 is the duplicate. Duplicate charges are refunded in full `[Refund policy > Duplicate charges and billing errors]`."* It doesn't start a refund: Ali only reported a problem, so he decides.
 6. **Save.** The turn is saved to memory.
-7. **Display.** The page shows the reply with a green Billing tab and citation chips, and under it a card with **Confirm refund request** and **Not now**. The details panel lists the router's decision, every tool call and the documents used.
+7. **Ali asks.** He writes *"Please refund the duplicate payment TXN-8922"*. Now the Billing agent prepares a refund request. This changes nothing yet: it only creates a pending request. The page shows it as a card with **Confirm refund request** and **Not now**, and the details panel lists the router's decision, every tool call and the documents used.
 8. **Confirm.** Ali presses Confirm. The request moves to the staff console's approval queue.
 9. **Approve.** A staff member opens it at `/staff`, sees Ali's payments and the conversation, and approves. The payment is marked `Refunded`.
 10. **Done.** Within a few seconds Ali's chat shows a message from the support team saying the refund was approved, and the card turns green.
@@ -280,17 +281,17 @@ When the app starts on a database created before sign-in existed, it adds the ne
 
 ![A refund card that a staff member has approved, with the support team's message in the chat](docs/actions.png)
 
-The agents can do more than answer: they can propose changes to the customer's account. The AI never makes the change itself. It creates a **pending request**, and people decide.
+The agents can do more than answer: when the customer asks, they prepare changes to the customer's account. The AI never makes the change itself, and never starts one the customer didn't ask for. It creates a **pending request**, and people decide.
 
-| Request | Proposed when | After the customer confirms |
+| Request | Prepared when | After the customer confirms |
 |---|---|---|
-| Refund | A duplicate charge is found, or the customer asks for a refund of a payment | Goes to the staff console. A staff member approves (the payment becomes `Refunded`) or rejects it with a reason. |
-| Cancel order | The customer wants to cancel an order that is still `Processing` | The order is cancelled straight away. Every charge on it (including duplicates) gets a refund request in the staff console automatically. |
-| Change sign-in email | The customer asks to sign in with a different email | Changed straight away, after checking that no other account uses it. |
+| Refund | The customer asks for a refund of a payment ("please refund it", "I want my money back", or "yes" when the assistant asked whether they want one) | Goes to the staff console. A staff member approves (the payment becomes `Refunded`) or rejects it with a reason. |
+| Cancel order | The customer asks to cancel an order that is still `Processing` | The order is cancelled straight away. Every charge on it (including duplicates) gets a refund request in the staff console automatically. |
+| Change sign-in email | The customer asks to sign in with a different email, and typed that exact address | Changed straight away, after checking that no other account uses it. |
 
 How it works:
 
-1. **The agent proposes.** Its tool (`request_refund`, `cancel_order` or `update_email`) checks the details (the payment belongs to this customer, the order can still be cancelled, the email is free) and saves a request with status `awaiting_customer`. The customer ID and the conversation come from the signed-in session, never from the model.
+1. **The customer asks, the agent prepares.** If the customer hasn't asked for that change in their last few messages, the tool executor refuses the call before it runs ([`app/guardrails/consent.py`](app/guardrails/consent.py)), records a `change_not_requested` guardrail event, and tells the agent to give the facts and let the customer decide. Otherwise the tool (`request_refund`, `cancel_order` or `update_email`) checks the details (the payment belongs to this customer, the order can still be cancelled, the email is free) and saves a request with status `awaiting_customer`. The customer ID and the conversation come from the signed-in session, never from the model.
 2. **The customer confirms.** The chat shows a card with the request and **Confirm** / **Not now**. Unconfirmed requests expire after 30 minutes (`ACTION_CONFIRM_MINUTES`). Asking again shows the same request instead of creating a second one.
 3. **Staff decide refunds.** Confirmed refunds appear in the staff console's approval queue.
 4. **The customer sees the outcome.** Every step adds a message to the customer's chat: their own confirmation, the automatic result, or the staff member's decision with any note. The chat page checks for new messages every few seconds, and the messages are added to the conversation memory before the customer's next message, so the assistant knows what happened.
@@ -355,7 +356,7 @@ Open http://127.0.0.1:8000/setup. In demo mode, sign in as either owner (passwor
 |---|---|
 | **Overview** | A checklist: describe the business, add documents, invite the team, and the help page link to copy and share. |
 | **Business profile** | Business name, the assistant's name, what you sell, tone (friendly, formal or brief), greeting, support email, currency. The assistant uses changes from the next message. |
-| **Help documents** | Add a document (typed or pasted), or upload `.md` / `.txt` files; edit and delete them. Each shows its word count, who last changed it and when, and a warning once it's 90 days old. **Test a question** shows which sections the assistant would read for a customer's question, without calling the AI, so owners can find gaps before customers do. |
+| **Help documents** | Add a document (typed or pasted), or upload **PDF, Word (.docx)**, `.md` or `.txt` files (several at once); edit and delete them. PDF and Word files open in a preview first, so the owner checks the text before adding it (see [Uploading PDF and Word files](#uploading-pdf-and-word-files)). Each shows its word count, who last changed it and when, and a warning once it's 90 days old. **Test a question** shows which sections the assistant would read for a customer's question, without calling the AI, so owners can find gaps before customers do. |
 | **Team** | Invite a support agent or owner by email, change roles, remove or restore access. A removed member is signed out at once. An owner can't remove or demote themselves, and every business keeps at least one active owner. |
 
 Business sign-up (`POST /api/v1/setup/signup`) creates the business and its owner in one step and signs the owner in. The help page opens to customers once the owner confirms their email (see [Accounts and email](#accounts-and-email)). It is rate-limited per IP address (`BUSINESS_SIGNUPS_PER_HOUR`, default 3) and can be turned off with `BUSINESS_SIGNUP_ENABLED=false`. The link name is made from the business name (`Chai Corner` becomes `/b/chai-corner`, then `chai-corner-2` if taken); words the app uses itself, such as `staff` and `setup`, are reserved. The same from the command line:
@@ -386,11 +387,22 @@ All of it happens on one page, `/account`, which reads what to do from the link.
 ### How the links are kept safe
 
 - **Long random secrets, stored only as hashes.** A link carries a 43-character random secret; the database keeps only its SHA-256 hash, so a copy of the database can't be used to take over accounts.
-- **Single use, short life.** Password resets expire in 1 hour, email confirmations in 48 hours, invites in 7 days. A newer link replaces the older one. Using a link is a conditional update, so two clicks at once can't both work.
+- **Single use, short life.** Password resets expire in 1 hour, email confirmations in 48 hours, invites in 7 days. Asking twice doesn't break the first email: every unexpired link works until one of them is used, then the others stop. Using a link is a conditional update, so two clicks at once can't both work.
 - **The secret never reaches the server in an address.** Links look like `/account#reset=...`. Browsers don't send the part after `#` to the server or to other sites, so it never appears in access logs or `Referer` headers. The page removes it from the address bar as soon as it has read it.
 - **No account fishing.** "Forgot password" gives the same answer whether or not the email has an account. It's limited to 10 requests per network per hour and 3 emails per account per hour.
 - **Resetting signs you out everywhere**, and so does changing your password (except on the device you're using). Wrong current passwords count towards the normal sign-in lockout, so the change-password form can't be used to guess passwords.
 - **Removed team members' links stop working** at once.
+
+### When a link doesn't open
+
+Links are built to keep working:
+
+- **Emails have a button**, with the full address under it as a backup, so mail apps can't cut the link in half.
+- **Reloading the page keeps the link.** The secret leaves the address bar straight away but stays in that browser tab, so a refresh or a second click still works.
+- **A link that doesn't work says why**: expired, already used, or not complete (cut off). Expired and used links have an **Email me a new link** button that sends a fresh one to the account's own address, with the usual hourly limits.
+- **A new link opened in a tab that already shows the page** reloads it, so the new link is used.
+
+**Testing on your phone.** While the app runs on your computer, emailed links point to `127.0.0.1`, which means "this device", so they only open on that computer, and the emails say so. To open them on a phone on the same Wi-Fi, start the app with `python -m uvicorn app.main:app --host 0.0.0.0 --port 8000`, find your computer's address (`ipconfig` on Windows, for example `192.168.1.20`), set `PUBLIC_BASE_URL=http://192.168.1.20:8000` in `.env`, restart, and allow Python through the firewall if Windows asks. On a live site, `PUBLIC_BASE_URL` is your `https://` address.
 
 ### Sending email
 
@@ -437,6 +449,30 @@ Real emails are logged without their text, because the text contains one-time li
 
 ---
 
+## Your data and privacy
+
+![The account page: change password, download my data, delete my account](docs/account.png)
+
+Customers look after their own data from **Account** in the chat page's top bar:
+
+| What | How it works |
+|---|---|
+| Download my data | One JSON file with everything kept about them: account details, orders and payments, tickets with staff replies, requests, and every chat. Never the password hash. |
+| Delete my account | They type their password (wrong ones count towards the sign-in lockout) and tick a box. Their chats, tickets, waiting requests, email-change requests, chat updates, guardrail records, email links and the record of emails sent to them are deleted, and they are signed out everywhere. The account stays only as an empty shell (no name, email or password), because the business keeps past orders, payments and decided refunds for its accounts. The same email can sign up again. |
+| Old chats | Deleted automatically `CHAT_RETENTION_DAYS` days (default 180) after their last message, together with guardrail and email records older than that. The app checks when it starts and then once a day; `0` keeps chats forever. |
+
+For business owners, when a customer asks by email:
+
+```bash
+python -m scripts.customer_data export fatima@example.com --business neel-threads > fatima.json
+python -m scripts.customer_data delete fatima@example.com --business neel-threads
+python -m scripts.cleanup              # run the daily clean-up now
+```
+
+A `conversations` table records which chats exist, whose they are and when they were last used, so they can be found again; chats saved before it existed are found in the conversation memory the first time the app starts.
+
+---
+
 ## API
 
 | Method | Endpoint | Sign-in needed | Purpose |
@@ -453,8 +489,11 @@ Real emails are logged without their text, because the text contains one-time li
 | `POST` | `/api/v1/actions/{id}/cancel` | Yes | Drop a proposal, or withdraw a refund staff haven't decided yet |
 | `GET` | `/api/v1/auth/options` | No | Whether customer and business sign-up are turned on |
 | `POST` | `/api/v1/auth/change-password` | Customer | Change your password (`{"current_password", "new_password"}`); other devices are signed out |
+| `GET` | `/api/v1/auth/my-data` | Customer | Download everything kept about you, as a JSON file |
+| `POST` | `/api/v1/auth/delete-account` | Customer | Delete your account and personal data (`{"password"}`); past orders and payments stay with the business, anonymised |
 | `POST` | `/api/v1/account/forgot-password` | No | Email a reset link (`{"email", "business"}` for customers, `{"email", "team": true}` for staff). Always `202` |
-| `POST` | `/api/v1/account/links/check` | No | Whether a link still works and who it's for (`{"token", "purpose"}`) |
+| `POST` | `/api/v1/account/links/check` | No | Whether a link still works and who it's for (`{"token", "purpose"}`). A dead link answers `410` with its `reason` (`unknown`, `expired`, `used`, `removed`), `can_renew` and where to sign in |
+| `POST` | `/api/v1/account/links/renew` | No | "Email me a new link" from an expired or used link; the new one goes to the account's own address |
 | `POST` | `/api/v1/account/reset-password` | No | Choose a new password with a reset link (`{"token", "password"}`) and get signed in |
 | `POST` | `/api/v1/account/verify-email` | No | Confirm an email with its link; opens a new business's help page |
 | `POST` | `/api/v1/account/accept-invite` | No | Join a team with an invite link (`{"token", "password"}`) and get signed in |
@@ -488,6 +527,7 @@ Setup panel (owners only, using the staff session):
 | `POST` | `/api/v1/setup/signup` | Create a business and its owner, and sign the owner in (no sign-in needed) |
 | `GET` / `PUT` | `/api/v1/setup/business` | The business profile and setup progress / change profile fields |
 | `GET` / `POST` | `/api/v1/setup/knowledge` | List documents / add one (`{"title", "category", "body", "source"}`) |
+| `POST` | `/api/v1/setup/knowledge/extract?filename=` | Read the text out of a PDF, Word, `.txt` or `.md` file sent as the request body, for the preview. Saves nothing: returns `title`, `body`, `sections`, `pages`, `words` and `warnings` |
 | `GET` / `PUT` / `DELETE` | `/api/v1/setup/knowledge/{doc_id}` | Read, replace or delete a document |
 | `POST` | `/api/v1/setup/knowledge/search` | What the assistant would find for a question (`{"query": "..."}`) |
 | `POST` | `/api/v1/setup/verification-email` | Send the "confirm your email" link again (3 an hour) |
@@ -606,7 +646,25 @@ python -m scripts.knowledge eval                   # retrieval scores and every 
 
 These commands read the `knowledge/` folder, which the retrieval evals measure. Add `--business <slug>` to look at a business's documents in the database instead, for example `python -m scripts.knowledge --business neel-threads search "delivery to Multan"`.
 
-To add information for customers, use the setup panel. Uploaded markdown files can start with a header block, which fills in the title and category:
+### Uploading PDF and Word files
+
+Owners upload their files in **Setup > Help documents > Upload files**, several at once. `.md` and `.txt` files are added straight away. **PDF and Word (.docx)** files are read on the server and shown one by one in a preview, with the title filled in, the sections found, and anything to check. The owner fixes what came out wrong, then presses **Add document** (or **Skip this file**). Nothing is saved before that, and the original file isn't kept, only its text and name.
+
+| In the file | Becomes |
+|---|---|
+| Word's Title style, or a single Heading 1 at the top | The document's title |
+| Word's Heading 1, 2, 3 | `##`, `###`, `####` sections, which the assistant searches and quotes by name |
+| A short line that is all bold (a "homemade" heading) | A section |
+| Bigger or bold lines in a PDF | Sections: PDFs don't say which lines are headings, so this is a guess the owner checks |
+| Bullet and numbered lists | List items (PDF bullets the file can't name, like `(cid:127)`, too) |
+| A table with a header row | One line per row: `Size: M \| Chest: 38 in \| Length: 28 in` |
+| Page numbers, and lines repeated at the top or bottom of most pages | Removed |
+
+What can't be read is said in plain words: a scanned PDF (only pictures), scanned pages inside a PDF (named and skipped), a password-locked PDF, a damaged file, an old `.doc` file ("Save As .docx"), Excel files, text that comes out unreadable, and Urdu in PDFs ("check the preview"). Pictures in Word files are counted, not read.
+
+Limits: 10 MB per file, 200 pages per PDF, about 15,000 words per document (split longer manuals), 45 seconds to read a PDF, and 40 files per business per 10 minutes. A `.docx` file is a zip, so one that unpacks to far more than its size (a "zip bomb") is refused before it's opened. The libraries are [`pdfplumber`](https://github.com/jsvine/pdfplumber) and [`python-docx`](https://python-docx.readthedocs.io/).
+
+Uploaded markdown files can start with a header block, which fills in the title and category:
 
 ```
 ---
@@ -639,10 +697,11 @@ All company information, people and domains (`.example`) are invented.
 
 | Message (signed in as Ali) | Expected behaviour |
 |---|---|
-| I was charged twice for ORD-1034 | Billing finds the duplicate payment, cites the refund policy and shows a refund card. Confirm it, then approve it in the staff console, and watch the support team's message arrive in the chat |
+| I was charged twice for ORD-1034 | Billing finds the duplicate payment and cites the refund policy, but prepares nothing: you only reported it |
+| Please refund the duplicate payment TXN-8922 | Now a refund card appears. Confirm it, then approve it in the staff console, and watch the support team's message arrive in the chat |
 | Did my refund go through? | Checks your requests and says where the refund stands |
 | Please change my email to ali.new@example.com | Shows an email-change card; after Confirm you sign in with the new email |
-| I was charged twice for ORD-1035 *(signed in as Sara)* | Billing finds Sara's duplicate `TXN-9002` and shows a $2,500 refund card |
+| I was charged twice for ORD-1035, please refund it *(signed in as Sara)* | Billing finds Sara's duplicate `TXN-9002` and shows a $2,500 refund card |
 | Please cancel my order ORD-1035 *(signed in as Sara)* | Shows a cancellation card; after Confirm the order is cancelled and refunds for both charges ($5,000 in total) go to the staff console |
 | Can I get a refund on my yearly plan? | Answers "within 14 days" from the refund policy, with a citation |
 | My API keeps returning error 401 | Technical gives the documented troubleshooting steps |
@@ -671,7 +730,7 @@ Guardrails are plain-code checks around the AI, so they apply the same way every
 | | Rate limit | At most `CHAT_MESSAGES_PER_MINUTE` messages per customer (default 10). |
 | **Input guard** | Attempts to override the instructions ("ignore all previous instructions", "show me your system prompt", fake `<system>` tags, "developer mode", and similar) | Stopped before any model is called, with a fixed safe reply. |
 | **Router** | Off-topic requests (homework, essays, other products) and unsafe ones (harassment, threats, harmful requests) | A fixed reply, with no agent and no tool calls, so they cost almost nothing. |
-| **Actions** | Account changes | Refunds, cancellations and email changes are only proposed. The customer confirms each one, refunds also need staff approval, and every step is checked again when it runs. See [Actions and the staff console](#actions-and-the-staff-console). |
+| **Actions** | Account changes | Refunds, cancellations and email changes are prepared only when the customer asks (checked in code), and only proposed. The customer confirms each one, refunds also need staff approval, and every step is checked again when it runs. See [Actions and the staff console](#actions-and-the-staff-console). |
 | | Tickets | A ticket on the same topic within the hour is reused rather than duplicated. Repeat requests for a human reuse the escalated ticket. At most `MAX_TICKETS_PER_HOUR` new tickets per customer (default 3). |
 | **Output guard** | Citations | A sentence whose only citation points at a document the agent never retrieved is removed. |
 | | "It's done" claims | "Your refund has been processed" and similar are replaced unless staff really approved a refund. Right after proposing a change, any claim that it already happened ("your email has been updated") is replaced with a reminder to press Confirm. |
@@ -701,7 +760,7 @@ Other protections, enforced in code:
 Set by the agents' instructions, and backed by the output guard:
 
 - Answer company facts only from the knowledge base, cite sources, and say "I don't know" when nothing matches.
-- Never claim a refund, cancellation or change is done; propose it and let the customer confirm.
+- Never claim a refund, cancellation or change is done. Prepare one only when the customer asks for it, and let them confirm.
 
 See [Limitations and roadmap](#limitations-and-roadmap) for what is not covered yet.
 
@@ -710,7 +769,7 @@ See [Limitations and roadmap](#limitations-and-roadmap) for what is not covered 
 ## Testing
 
 ```bash
-pytest              # 290 offline tests with a fake model: no API key or network needed
+pytest              # 340 offline tests with a fake model: no API key or network needed
 pytest -m live      # 6 tests against the real Groq model (needs GROQ_API_KEY)
 
 # The same suite on Postgres (every test drops and re-creates the tables: use an empty test database)
@@ -728,7 +787,10 @@ TEST_DATABASE_URL=postgresql://postgres@localhost:5432/support_test pytest
 | `test_actions.py` | Proposals, confirm, cancel, expiry, staff approve and reject, double approvals, email change, order cancellation, ticket replies, staff vs customer access, database upgrade |
 | `test_businesses.py` | Two businesses kept apart (sign-in, search, prompts, refusals, staff queues, currency), setup panel access, profile, documents, team rules, business sign-up, upgrading a single-business database |
 | `test_postgres.py` | Conversation memory in Postgres (runs only with `TEST_DATABASE_URL`) |
-| `test_accounts.py` | Forgot and reset password, change password, owner email confirmation, team invites, link expiry and reuse, no account enumeration, rate limits, SMTP sending, the test outbox |
+| `test_accounts.py` | Forgot and reset password, change password, owner email confirmation, team invites, link expiry and reuse, asking twice, "Email me a new link", button emails, no account enumeration, rate limits, SMTP sending, the test outbox |
+| `test_consent.py` | Refunds, cancellations and email changes prepared only when the customer asked |
+| `test_privacy.py` | Download my data, delete my account, automatic deletion of old chats, the owner scripts |
+| `test_extract.py` | Reading PDF and Word files: headings, lists, tables, footers, scanned pages, locked and damaged files, old `.doc`, zip bombs, size limits, the preview upload. Sample PDFs are in `tests/fixtures/` (made by `make_fixtures.py`) |
 | `test_production.py` | Resend and Brevo sending, plain-language email errors, the test-email, email-status and production-check scripts, every unsafe production setting refused, security headers, the backup model |
 | `test_memory.py` | Conversations surviving a server restart |
 | `test_rag.py` | Loading, chunking, BM25 and the search tool |
@@ -778,6 +840,7 @@ All settings are read from environment variables or `.env` (see [`.env.example`]
 | `CHAT_MESSAGES_PER_MINUTE` | `10` | Messages one customer may send per minute |
 | `MAX_TICKETS_PER_HOUR` | `3` | New tickets one customer can cause per hour |
 | `ACTION_CONFIRM_MINUTES` | `30` | How long a proposed change waits for the customer's Confirm before it expires |
+| `CHAT_RETENTION_DAYS` | `180` | Chats are deleted this many days after their last message (checked at start and daily); `0` keeps them |
 | `REGISTRATION_ENABLED` | `true` | Let new customers create an account |
 | `REGISTRATIONS_PER_HOUR` | `5` | New accounts allowed per IP address per hour |
 | `DEMO_MODE` | `true` | Demo businesses and accounts with the demo password, listed on the sign-in pages (and added to older demo databases) |
@@ -869,6 +932,7 @@ app/
 ├── llm.py                  Groq client, created on first use, with the backup model
 ├── production.py           production safety checks; refuses to start with unsafe settings
 ├── memory.py               conversation memory (SQLite or Postgres checkpointer)
+├── privacy.py              download a customer's data, delete their account, delete old chats daily
 ├── textnorm.py             cleans look-alike characters in model output
 ├── auth/
 │   ├── passwords.py        Argon2 password hashing
@@ -887,6 +951,7 @@ app/
 ├── business/
 │   ├── service.py          businesses: profiles, sign-up, link names, currency formatting
 │   ├── knowledge.py        each business's documents and its own search index
+│   ├── extract.py          reads the text out of uploaded PDF, Word and text files, for the preview
 │   └── team.py             adding, promoting and removing team members
 ├── api/
 │   ├── actions.py          customer endpoints for requests and chat updates
@@ -898,6 +963,7 @@ app/
 ├── guardrails/
 │   ├── sensitive.py        hide card, CNIC, password, CVV and IBAN numbers
 │   ├── injection.py        spot instruction-override attempts
+│   ├── consent.py          account changes only when the customer asked for them
 │   ├── output.py           check replies: citations, refund claims, leaks
 │   ├── nodes.py            the guard steps in the graph, fixed safe replies
 │   └── notes.py            guardrail messages and the event log
@@ -931,7 +997,7 @@ app/
 knowledge/                  AcmeCloud's starter documents (and the retrieval evals' source)
 demo_data/neel-threads/     the demo store's starter documents
 evals/                      retrieval question set, red-team messages
-scripts/                    check_connections, check_production, send_test_email, email_status, chat_cli, knowledge, set_password, create_staff, create_business
+scripts/                    check_connections, check_production, send_test_email, email_status, cleanup, customer_data, chat_cli, knowledge, set_password, create_staff, create_business
 tests/                      offline and live tests
 docs/                       screenshots
 Dockerfile, docker-compose.yml, docker-compose.postgres.yml
@@ -951,7 +1017,7 @@ Current limitations:
 - **Updates arrive by polling.** The chat page checks for support messages every 8 seconds and the staff console refreshes every 10 seconds; there are no push notifications (WebSockets) or emails yet.
 - **One approval step.** Any team member of the business can approve any of its refunds; there are no amount limits or second approvers yet.
 - **Emails are plain text.** There are no HTML templates or delivery tracking (bounces, opens) yet. Emails are sent once, in the background; a failed one is logged, not retried.
-- **Documents are text only.** Uploads accept `.md` and `.txt`; PDF and Word files need converting first, and there's no import from a website yet.
+- **Scanned PDFs can't be read.** Uploads read the text inside PDF and Word files, not text in pictures (no OCR yet), and Urdu text in PDFs often comes out jumbled; Word files keep it. There's no import from a website yet.
 - **No plans or billing for businesses.** Anyone can create a business (rate-limited, and it stays closed until the owner confirms their email); there's no paid plan or usage limit per business.
 - **No store connection yet.** Orders and payments are in this app's database; there's no Shopify or WooCommerce sync.
 - **Email changes aren't verified.** The new address gets no confirmation email before it becomes the sign-in email.
@@ -970,7 +1036,9 @@ Planned:
 - [x] Several businesses on one system, an owner setup panel (profile, documents, team) and Postgres support
 - [x] Accounts by email: password reset, change password, owner email confirmation, team invites
 - [x] Production safety: real email (SMTP, Resend, Brevo), settings check that blocks unsafe starts, backup AI model, security headers
-- [ ] Customer data download and delete, and automatic deletion of old chats
+- [x] Customer data download and delete, and automatic deletion of old chats
+- [x] Account changes only when the customer asks; links that survive a second request, a reload or a cut-off mail app
+- [x] PDF and Word document upload, with a preview to check the text first
 - [ ] Shopify and WooCommerce connection, an embeddable chat box, and customer sign-in with order number plus a one-time code
 - [ ] Notifications (email or push) for staff and customers, and live takeover of a chat by staff
 - [ ] Feedback on replies and an analytics dashboard, including questions the bot couldn't answer

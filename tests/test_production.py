@@ -332,3 +332,35 @@ def test_server_log_says_why_no_reset_email_was_sent(client, caplog):
         client.post("/api/v1/account/forgot-password", json={"email": "owner@neelthreads.example", "business": "acmecloud"})
     assert "no account at AcmeCloud" in caplog.text and "ow***@neelthreads.example" in caplog.text
     assert "owner@neelthreads.example" not in caplog.text
+
+
+def test_link_emails_send_an_html_button_through_every_provider(monkeypatch):
+    url = "https://help.shop.pk/account#reset=abc"
+    mail = Email(to="ali@example.com", subject="Reset", text=f"Hi\n\n{url}\n\nBye", kind="reset_password",
+                 sender_name="Neel Threads", action_url=url, action_label="Choose a new password")
+    use(monkeypatch, EMAIL_BACKEND="resend", RESEND_API_KEY="re_test", EMAIL_FROM="help@shop.pk")
+    post = Recorder()
+    monkeypatch.setattr(service.httpx, "post", post)
+    service.send(mail)
+    assert "Choose a new password</a>" in post.calls[0]["json"]["html"] and post.calls[0]["json"]["text"].endswith("Bye")
+
+    use(monkeypatch, EMAIL_BACKEND="brevo", BREVO_API_KEY="xkeysib-test")
+    service.send(mail)
+    assert f'href="{url}"' in post.calls[1]["json"]["htmlContent"]
+
+    sent = []
+
+    class FakeSMTP:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def starttls(self, context): pass
+        def login(self, *a): pass
+        def send_message(self, msg): sent.append(msg)
+
+    monkeypatch.setattr(service.smtplib, "SMTP", FakeSMTP)
+    use(monkeypatch, EMAIL_BACKEND="smtp", SMTP_HOST="smtp.example.com")
+    service.send(mail)
+    msg = sent[0]
+    assert msg.is_multipart() and [p.get_content_type() for p in msg.iter_parts()] == ["text/plain", "text/html"]
+    assert "Choose a new password" in msg.get_body(("html",)).get_content()

@@ -1,8 +1,9 @@
 """One-time links for email: reset a password, confirm an email address, join a team.
 
 A link carries a long random secret (/account#reset=<secret>). The database keeps only its SHA-256 hash,
-so a stolen copy of the database can't be used to take over accounts. A link works once, expires, and is
-replaced when a newer one of the same kind is made for the same person.
+so a stolen copy of the database can't be used to take over accounts. A link works once and expires.
+Asking twice doesn't break the first email: every unexpired link works until one of them is used, and then
+the others stop working.
 
 The secret sits after the # in the address, so browsers never send it to the server or to other sites:
 it can't end up in access logs or in Referer headers.
@@ -23,11 +24,26 @@ LIFETIMES = {
 }
 
 
-class LinkInvalid(Exception):
-    """Unknown, expired, already used, replaced by a newer link, or for a removed account."""
+LIFETIME_WORDS = {"reset_password": "1 hour", "verify_email": "48 hours", "invite": "7 days"}
 
-    def __init__(self, message: str = "This link has expired or was already used. Ask for a new one."):
+REASONS = {
+    "unknown": "This link isn't complete. Some mail apps cut long links in half: open it with the button in the "
+               "email, or copy the whole address. You can also ask for a new link.",
+    "expired": "This link has expired.",
+    "used": "This link has already been used.",
+    "removed": "This account has been removed, so its links no longer work.",
+}
+
+
+class LinkInvalid(Exception):
+    """A link that doesn't work. `reason`: unknown (wrong or cut off), expired, used, or removed (account gone)."""
+
+    def __init__(self, reason: str = "unknown", purpose: Optional[str] = None):
+        message = REASONS.get(reason, REASONS["unknown"])
+        if reason == "expired" and purpose in LIFETIME_WORDS:
+            message += f" These links work for {LIFETIME_WORDS[purpose]}."
         super().__init__(message)
+        self.reason = reason
         self.message = message
 
 
@@ -36,14 +52,10 @@ def _hash(secret: str) -> str:
 
 
 def create(session, customer_id: str, purpose: str) -> str:
-    """Make a new link and return its secret. Older unused links of the same kind stop working."""
+    """Make a new link and return its secret. Earlier links of the same kind keep working until one is used."""
     if purpose not in LIFETIMES:
         raise ValueError(f"Unknown link purpose {purpose!r}")
     now = utcnow_naive()
-    session.execute(update(AccountLink)
-                    .where(AccountLink.customer_id == customer_id, AccountLink.purpose == purpose,
-                           AccountLink.used_at.is_(None))
-                    .values(used_at=now))
     secret = secrets.token_urlsafe(32)
     session.add(AccountLink(customer_id=customer_id, purpose=purpose, token_hash=_hash(secret), created_at=now,
                             expires_at=now + LIFETIMES[purpose]))
@@ -76,17 +88,32 @@ def use(session, secret: str, purpose: str) -> Customer:
                               .where(AccountLink.id == link.id, AccountLink.used_at.is_(None))
                               .values(used_at=now)).rowcount
     if claimed != 1:
-        raise LinkInvalid()
+        raise LinkInvalid("used", purpose)
+    # The person may have asked twice: the other links in their inbox stop working now.
+    session.execute(update(AccountLink)
+                    .where(AccountLink.customer_id == link.customer_id, AccountLink.purpose == purpose,
+                           AccountLink.used_at.is_(None))
+                    .values(used_at=now))
     return session.get(Customer, link.customer_id)
 
 
-def _valid(session, secret: Optional[str], purpose: str) -> AccountLink:
+def find(session, secret: Optional[str], purpose: str) -> Optional[AccountLink]:
+    """The link a secret belongs to, whatever its state (for "email me a new link"), or None."""
     if not secret or len(secret) > 200:
-        raise LinkInvalid()
+        return None
     link = session.query(AccountLink).filter(AccountLink.token_hash == _hash(secret)).first()
-    if link is None or link.purpose != purpose or link.used_at is not None or link.expires_at <= utcnow_naive():
-        raise LinkInvalid()
+    return link if link is not None and link.purpose == purpose else None
+
+
+def _valid(session, secret: Optional[str], purpose: str) -> AccountLink:
+    link = find(session, secret, purpose)
+    if link is None:
+        raise LinkInvalid("unknown", purpose)
     account = session.get(Customer, link.customer_id)
     if account is None or account.disabled_at is not None:
-        raise LinkInvalid()
+        raise LinkInvalid("removed", purpose)
+    if link.used_at is not None:
+        raise LinkInvalid("used", purpose)
+    if link.expires_at <= utcnow_naive():
+        raise LinkInvalid("expired", purpose)
     return link

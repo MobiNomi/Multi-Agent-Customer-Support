@@ -1,3 +1,4 @@
+import asyncio
 import html
 import logging
 import re
@@ -10,11 +11,13 @@ from typing import Any, Dict, List, Literal, Optional
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphRecursionError
 from pydantic import BaseModel, Field
 
+from app import privacy
 from app.actions.service import ActionError, actions_by_ids
 from app.actions.updates import as_message, missing_updates
 from app.api import account as account_api
@@ -86,18 +89,40 @@ async def lifespan(app: FastAPI):
     app.state.business_signup_limiter = SlidingWindowLimiter(settings.business_signups_per_hour, 3600)
     app.state.reset_limiter = SlidingWindowLimiter(10, 3600)   # "forgot password" requests per IP per hour
     app.state.chat_limiter = SlidingWindowLimiter(settings.chat_messages_per_minute, 60)
+    app.state.extract_limiter = SlidingWindowLimiter(40, 600)   # file uploads read per business per 10 minutes
     # Checkpointer = per-session conversation memory (SQLite by default, survives restarts).
     with open_checkpointer() as checkpointer:
         app.state.graph = build_support_graph(checkpointer=checkpointer)
+        try:
+            found = privacy.backfill(checkpointer)
+            if found:
+                logger.info("Found %d earlier chat(s) in the conversation memory", found)
+            privacy.cleanup(checkpointer)             # then once a day, below
+        except Exception:
+            logger.exception("Clean-up of old chats failed")
+        cleaner = asyncio.create_task(_clean_up_daily(checkpointer))
         logger.info("Chat page: http://127.0.0.1:8000  |  Staff console: http://127.0.0.1:8000/staff  |  "
                     "Setup panel: http://127.0.0.1:8000/setup  |  API docs: http://127.0.0.1:8000/docs")
-        yield
+        try:
+            yield
+        finally:
+            cleaner.cancel()
+
+
+async def _clean_up_daily(checkpointer) -> None:
+    """Delete chats older than CHAT_RETENTION_DAYS (and other old records) once a day while the app runs."""
+    while True:
+        await asyncio.sleep(24 * 3600)
+        try:
+            await run_in_threadpool(privacy.cleanup, checkpointer)
+        except Exception:
+            logger.exception("Clean-up of old chats failed")
 
 
 app = FastAPI(
     title="Multi-Agent Customer Support System",
     description="Customer support API powered by LangGraph and Groq.",
-    version="2.2.1",
+    version="2.4.0",
     lifespan=lifespan,
 )
 
@@ -219,6 +244,8 @@ class RegisterRequest(BaseModel):
 class AuthOptions(BaseModel):
     registration_enabled: bool
     business_signup_enabled: bool = False
+    chat_retention_days: int = Field(0, description="Chats are deleted this many days after their last "
+                                                    "message; 0 = kept.")
 
 
 class BusinessBrief(BaseModel):
@@ -406,6 +433,10 @@ def chat_endpoint(request: ChatRequest, user: AuthUser = Depends(get_current_cus
     # so the assistant knows that, say, the refund was approved.
     config = _thread_config(customer_id, session_id)
     try:
+        privacy.touch(config["configurable"]["thread_id"], customer_id, user.business_id)
+    except Exception:
+        logger.exception("Could not record the chat (session %s)", session_id)
+    try:
         current = app.state.graph.get_state(config).values.get("messages", [])
         updates = [as_message(u) for u in missing_updates(config["configurable"]["thread_id"], current)]
     except Exception:
@@ -586,7 +617,8 @@ def auth_options():
     """What the sign-in page should offer."""
     settings = get_settings()
     return AuthOptions(registration_enabled=settings.registration_enabled,
-                       business_signup_enabled=settings.business_signup_enabled)
+                       business_signup_enabled=settings.business_signup_enabled,
+                       chat_retention_days=settings.chat_retention_days)
 
 
 @app.post("/api/v1/auth/logout", status_code=204)

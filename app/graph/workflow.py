@@ -15,6 +15,7 @@ from app.graph.router import supervisor_router_node
 from app.graph.state import SupportState
 from app.guardrails.nodes import (_thread, _with_notes, input_guard_node, output_guard_node, refusal_node,
                                   route_after_input_guard)
+from app.guardrails.consent import NOT_ASKED, customer_asked
 from app.guardrails.notes import record
 from app.textnorm import normalize_text
 from app.tools.db_tools import create_support_ticket, open_ticket, recent_tickets
@@ -83,6 +84,10 @@ def tool_execution_node(state: SupportState, config: RunnableConfig = None) -> d
         elif key in seen:
             result = {"note": "You already made this exact call while answering this message. "
                               "Use the earlier result instead of calling it again."}
+        elif name in NOT_ASKED and not customer_asked(messages, name, args):
+            # Account changes are prepared only when the customer asked for them (app/guardrails/consent.py).
+            result = {"not_prepared": True, "message": NOT_ASKED[name]}
+            guard_kinds.append("change_not_requested")
         else:
             seen.add(key)
             blocked, kinds = (ticket_guard(state["customer_id"], args.get("category", "General"))

@@ -190,6 +190,18 @@ class ConversationUpdate(Base):
     created_at = Column(DateTime, default=utcnow_naive)
 
 
+class Conversation(Base):
+    """One chat, so it can be found again: to download a customer's data, delete their account, or delete
+    chats nobody has written in for CHAT_RETENTION_DAYS. The messages themselves are in the conversation
+    memory (the LangGraph checkpointer), under the same thread ID."""
+    __tablename__ = "conversations"
+    thread_id = Column(String, primary_key=True)                   # "<customer id>:<session id>"
+    business_id = _business_fk()
+    customer_id = Column(String, ForeignKey("customers.id"), nullable=False, index=True)
+    started_at = Column(DateTime, default=utcnow_naive)
+    last_message_at = Column(DateTime, default=utcnow_naive, index=True)
+
+
 class GuardrailEvent(Base):
     """One row each time a guardrail fires. Never contains the sensitive text itself."""
     __tablename__ = "guardrail_events"

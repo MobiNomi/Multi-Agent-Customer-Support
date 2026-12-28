@@ -20,6 +20,8 @@ MESSAGES = {
     "ticket_reused": "A ticket on the same topic was opened in the last hour, so it was reused instead of "
                      "opening another.",
     "ticket_limit": "The hourly ticket limit was reached, so no new ticket was opened.",
+    "change_not_requested": "The assistant tried to prepare a refund or another change the customer hadn't "
+                            "asked for, so it wasn't prepared. The customer decides.",
     "citation_removed": "A claim citing a document the agent never actually read was removed.",
     "promise_rewritten": "A sentence saying a refund was already done was replaced: the assistant can only "
                          "open refund requests.",
@@ -29,7 +31,7 @@ MESSAGES = {
 }
 STAGES = {"card_masked": "input", "cnic_masked": "input", "password_masked": "input", "cvv_masked": "input",
           "iban_masked": "input", "injection_blocked": "input", "off_topic": "router", "unsafe": "router",
-          "ticket_reused": "action", "ticket_limit": "action"}
+          "ticket_reused": "action", "ticket_limit": "action", "change_not_requested": "action"}
 
 
 def note(kind: str) -> Dict[str, str]:

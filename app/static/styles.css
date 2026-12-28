@@ -879,3 +879,20 @@ input.field { height: 42px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Account page: password, download my data, delete my account */
+.account-section { border-top: 1px solid var(--line); padding: 18px 0 8px; margin-top: 18px; }
+.account-section-title { font-size: 16px; font-weight: 600; margin: 0 0 4px; color: var(--ink); }
+.account-section .login-text { margin-bottom: 10px; }
+.account-section .switch-line { margin-top: 0; text-align: left; }
+.account-section .btn-link { margin-top: 2px; min-height: 40px; padding: 0 16px; }
+.check-line { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink); margin: 4px 0 8px; }
+.check-line input { width: 16px; height: 16px; margin: 0; }
+.btn-primary.btn-danger { background: var(--danger-ink); border-color: var(--danger-ink); color: #fff; }
+.btn-primary.btn-danger:hover { filter: brightness(0.92); }
+
+/* Setup panel: checking the text read from a PDF or Word file */
+.preview-warning { margin-bottom: 10px; }
+.preview-sections { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 18px; }
+.preview-label { font-size: 13px; font-weight: 600; color: var(--muted); margin-right: 4px; }
+.preview-sections .pill { background: var(--surface); border: 1px solid var(--line); padding: 3px 10px; border-radius: 999px; }

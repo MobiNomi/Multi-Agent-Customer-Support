@@ -15,4 +15,6 @@ snowballstemmer>=2.2
 fastapi>=0.115
 uvicorn[standard]
 httpx
+pdfplumber>=0.11
+python-docx>=1.1
 pytest

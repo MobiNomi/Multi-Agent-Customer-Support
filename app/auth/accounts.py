@@ -102,7 +102,8 @@ def password_reset_email(email: str, base_url: str, business_id: Optional[str] =
                 f"{base_url}/account#reset={secret}\n\n"
                 f"If it wasn't you, ignore this email. Your password stays the same.\n")
         return Email(to=account.email, subject=f"Reset your {business} password", text=text,
-                     kind="reset_password", business_id=account.business_id, sender_name=business)
+                     kind="reset_password", business_id=account.business_id, sender_name=business,
+                     action_url=f"{base_url}/account#reset={secret}", action_label="Choose a new password")
 
 
 def link_info(secret: str, purpose: str) -> LinkInfo:
@@ -131,25 +132,23 @@ def reset_password(secret: str, new_password: str) -> Tuple[AuthUser, int]:
 
 # ---------- change password (signed in) ----------
 
-def change_password(account_id: str, current: str, new: str) -> Tuple[AuthUser, int]:
-    """Signed-in people change their own password. Wrong current passwords count towards the sign-in
-    lockout, so this can't be used to guess passwords. Raises WrongPassword, AccountLocked or ValueError."""
+def confirm_password(account_id: str, password: str) -> None:
+    """Check a signed-in person's password before something important (changing it, deleting the account).
+    Wrong passwords count towards the sign-in lockout, so this can't be used to guess passwords.
+    Raises WrongPassword or AccountLocked."""
     settings = get_settings()
     outcome, retry_after = "wrong", 0
     with session_scope() as s:
         account = s.get(Customer, account_id)
         if account is None or not account.password_hash:
-            burn_verify_time(current)
+            burn_verify_time(password)
         else:
             now = _now()
             if account.locked_until and account.locked_until > now:
                 outcome, retry_after = "locked", int((account.locked_until - now).total_seconds()) + 1
-            elif verify_password(current, account.password_hash):
-                validate_new_password(new, account.email)
-                if verify_password(new, account.password_hash):
-                    raise ValueError("The new password is the same as the old one.")
-                version = _set_password(account, new)
-                return _to_user(account), version
+            elif verify_password(password, account.password_hash):
+                account.failed_logins = 0
+                return
             else:
                 account.failed_logins = (account.failed_logins or 0) + 1
                 if account.failed_logins >= settings.login_max_attempts:
@@ -159,6 +158,18 @@ def change_password(account_id: str, current: str, new: str) -> Tuple[AuthUser, 
     if outcome == "locked":
         raise AccountLocked(retry_after)
     raise WrongPassword()
+
+
+def change_password(account_id: str, current: str, new: str) -> Tuple[AuthUser, int]:
+    """Signed-in people change their own password. Raises WrongPassword, AccountLocked or ValueError."""
+    confirm_password(account_id, current)
+    with session_scope() as s:
+        account = s.get(Customer, account_id)
+        validate_new_password(new, account.email)
+        if verify_password(new, account.password_hash):
+            raise ValueError("The new password is the same as the old one.")
+        version = _set_password(account, new)
+        return _to_user(account), version
 
 
 # ---------- confirming an owner's email ----------
@@ -188,7 +199,8 @@ def verification_email(account_id: str, base_url: str) -> Optional[Email]:
                 f"{base_url}/account#verify={secret}\n\n"
                 f"If you didn't sign up, ignore this email and nothing will happen.\n")
         return Email(to=account.email, subject=f"Confirm your email to open {business}'s help page", text=text,
-                     kind="verify_email", business_id=account.business_id, sender_name=business)
+                     kind="verify_email", business_id=account.business_id, sender_name=business,
+                     action_url=f"{base_url}/account#verify={secret}", action_label="Confirm my email")
 
 
 def verify_email(secret: str) -> AuthUser:
@@ -220,7 +232,8 @@ def invite_email(owner: AuthUser, member_id: str, base_url: str) -> Tuple[str, E
                 f"Choose your password here. The link works for 7 days:\n\n{link}\n\n"
                 f"After that, sign in at {base_url}/staff with {member.email}.\n")
         return link, Email(to=member.email, subject=f"{owner.name} invited you to {business} support", text=text,
-                           kind="invite", business_id=member.business_id, sender_name=business)
+                           kind="invite", business_id=member.business_id, sender_name=business,
+                           action_url=link, action_label="Choose my password and join")
 
 
 def accept_invite(secret: str, password: str) -> Tuple[AuthUser, int]:
@@ -233,3 +246,87 @@ def accept_invite(secret: str, password: str) -> Tuple[AuthUser, int]:
         account.email_verified_at = account.email_verified_at or _now()
         account.last_login_at = _now()
         return _to_user(account), version
+
+
+# ---------- a link that doesn't work: say why, and send a fresh one ----------
+
+INVITES_PER_HOUR = 3
+
+
+@dataclass
+class DeadLink:
+    reason: str                 # unknown, expired, used, removed
+    detail: str                 # what went wrong, in plain words
+    can_renew: bool             # "Email me a new link" will work
+    sign_in: Optional[str]      # where this person signs in, when we know
+
+
+def _sign_in_page(account: Customer, s) -> str:
+    if account.role == "owner":
+        return "/setup"
+    if account.role in STAFF_ROLES:
+        return "/staff"
+    business = s.get(Business, account.business_id)
+    return f"/b/{business.slug}" if business else "/"
+
+
+def dead_link(secret: str, purpose: str, exc: "links.LinkInvalid") -> DeadLink:
+    """Why a link doesn't work, and what the page can offer instead."""
+    with session_scope() as s:
+        link = links.find(s, secret, purpose)
+        account = s.get(Customer, link.customer_id) if link else None
+        if link is None or account is None or account.disabled_at is not None:
+            return DeadLink(exc.reason, exc.message, False, None)
+        detail = exc.message
+        if exc.reason == "used" and purpose == "reset_password":
+            detail += " If you chose a new password with it, sign in with that password."
+        elif exc.reason == "used" and purpose == "invite":
+            detail += " If you chose your password with it, sign in at the team page."
+        elif purpose == "verify_email" and account.email_verified_at is not None:
+            detail = "Your email is already confirmed. Sign in to continue."
+            return DeadLink(exc.reason, detail, False, _sign_in_page(account, s))
+        if purpose == "invite" and account.password_hash:
+            return DeadLink(exc.reason, detail, False, "/staff")
+        return DeadLink(exc.reason, detail, True, _sign_in_page(account, s))
+
+
+def renew_link(secret: str, purpose: str, base_url: str) -> Tuple[str, Optional[Email]]:
+    """ "Email me a new link", pressed on a page opened from a link that no longer works.
+
+    The new link goes to the account's own email address, never to whoever pressed the button, and the usual
+    hourly limits apply. Returns (what to tell the person, the email to send or None)."""
+    with session_scope() as s:
+        link = links.find(s, secret, purpose)
+        account = s.get(Customer, link.customer_id) if link else None
+        if account is None or account.disabled_at is not None:
+            return ("We can't send a new link for this one. Go to your sign-in page and press "
+                    "\"Forgot password?\".", None)
+        account_id, address, role = account.id, account.email, account.role or "customer"
+        business_id, verified, joined = account.business_id, account.email_verified_at, bool(account.password_hash)
+        hint = _hint(address)
+        owner = None
+        if purpose == "invite":
+            recent = links.made_recently(s, account_id, "invite", timedelta(hours=1))
+            owner_row = (s.query(Customer).filter(Customer.business_id == business_id, Customer.role == "owner",
+                                                  Customer.disabled_at.is_(None))
+                         .order_by(Customer.created_at).first())
+            owner = _to_user(owner_row) if owner_row is not None else None
+    sent = f"Done. We've emailed a new link to {hint}. It can take a minute to arrive; check spam too."
+    too_many = "You've asked for several links in the last hour. Use the newest email, or try again later."
+    if purpose == "reset_password":
+        email = password_reset_email(address, base_url, business_id=None if role in STAFF_ROLES else business_id,
+                                     staff=role in STAFF_ROLES)
+        return (sent, email) if email else (too_many, None)
+    if purpose == "verify_email":
+        if verified is not None:
+            return "Your email is already confirmed. Sign in to continue.", None
+        email = verification_email(account_id, base_url)
+        return (sent, email) if email else (too_many, None)
+    if purpose == "invite":
+        if joined:
+            return "You've already joined the team. Sign in at the team page.", None
+        if owner is None or recent >= INVITES_PER_HOUR:
+            return too_many if owner else "Ask the business owner to send you a new invite.", None
+        _, email = invite_email(owner, account_id, base_url)
+        return sent, email
+    return "We can't send a new link for this one.", None

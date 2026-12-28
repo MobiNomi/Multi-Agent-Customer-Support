@@ -4,7 +4,8 @@
   "use strict";
 
   const API = window.ACME_API_BASE || "";
-  const MAX_UPLOAD_BYTES = 150 * 1024;
+  const MAX_UPLOAD_BYTES = 150 * 1024;           // .md and .txt, read here
+  const MAX_FILE_BYTES = 10 * 1024 * 1024;      // PDF and Word, read by the server
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const $ = (id) => document.getElementById(id);
   const els = {
@@ -20,7 +21,7 @@
     navLinks: [...document.querySelectorAll(".setup-nav a")], navDocs: $("nav-docs"), navTeam: $("nav-team"),
   };
   const state = { me: null, overview: null, docs: null, team: null, section: "overview", slugEdited: false,
-                  demoLoaded: false, editing: null };
+                  demoLoaded: false, editing: null, upload: null };
   const CURRENCIES = ["USD", "PKR", "EUR", "GBP", "AED", "SAR", "INR"];
   const TONE_LABELS = { friendly: "Friendly", formal: "Formal", brief: "Brief" };
 
@@ -74,8 +75,8 @@
     return { ok: res.ok, status: res.status, data, detail };
   }
 
-  function notice(container, text, tone = "done") {
-    container.querySelectorAll(".setup-notice").forEach((n) => n.remove());
+  function notice(container, text, tone = "done", { keep = false } = {}) {
+    if (!keep) container.querySelectorAll(".setup-notice").forEach((n) => n.remove());
     const n = el("p", `setup-notice tone-${tone}`, text);
     n.setAttribute("role", tone === "stop" ? "alert" : "status");
     container.prepend(n);
@@ -310,6 +311,7 @@
   function go(section, message) {
     state.section = section;
     state.editing = null;
+    state.upload = null;          // leaving a file preview drops the files still waiting
     for (const a of els.navLinks) a.setAttribute("aria-current", a.dataset.section === section ? "page" : "false");
     els.main.replaceChildren();
     if (section !== "overview") { const banner = confirmBanner(); if (banner) els.main.append(banner); }
@@ -359,7 +361,7 @@
         : "Say what you sell and how the assistant should greet customers. It uses this to stay on topic.", "profile", p.profile_done ? "Edit profile" : "Describe it"],
       [p.documents > 0, "Add your help documents", p.documents
         ? `${p.documents} document${p.documents === 1 ? "" : "s"}. The assistant answers only from these, and says so when they don't cover a question.`
-        : "Delivery, returns, payments, sizes, FAQs. Paste them or upload .md and .txt files.", "knowledge", p.documents ? "Manage documents" : "Add documents"],
+        : "Delivery, returns, payments, sizes, FAQs. Paste them, or upload PDF, Word or text files.", "knowledge", p.documents ? "Manage documents" : "Add documents"],
       [p.team_members > 1, "Invite your team", p.team_members > 1
         ? `${p.team_members} people can approve refunds and answer tickets in the console.`
         : "Add the people who will approve refunds and answer tickets. You can do it all yourself too.", "team", "Manage team"],
@@ -478,13 +480,15 @@
     const tools = el("div", "docs-tools");
     const add = button("Add document", "btn-primary btn-inline", () => openEditor(null));
     const fileInput = el("input");
-    fileInput.type = "file"; fileInput.accept = ".md,.txt,text/plain,text/markdown"; fileInput.multiple = true;
+    fileInput.type = "file";
+    fileInput.accept = ".pdf,.docx,.md,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown";
+    fileInput.multiple = true;
     fileInput.className = "sr-only"; fileInput.id = "doc-files";
-    const upload = el("label", "btn-quiet", "Upload .md or .txt files");
+    const upload = el("label", "btn-quiet", "Upload files (PDF, Word, .txt)");
     upload.htmlFor = "doc-files";
     upload.tabIndex = 0;
     upload.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } });
-    fileInput.addEventListener("change", () => uploadFiles([...fileInput.files], wrap).finally(() => { fileInput.value = ""; }));
+    fileInput.addEventListener("change", () => uploadFiles([...fileInput.files]).finally(() => { fileInput.value = ""; }));
     tools.append(add, upload, fileInput);
     wrap.append(tools);
 
@@ -552,28 +556,79 @@
     return box;
   }
 
-  async function uploadFiles(files, container) {
+  // .md and .txt files are added straight away. PDF and Word files are read by the server first and shown
+  // in the editor as a preview, one after another, so the owner can check the text before adding it.
+  async function uploadFiles(files) {
     if (!files.length) return;
     let done = 0;
     const problems = [];
+    const toCheck = [];
     for (const file of files) {
-      if (!/\.(md|txt)$/i.test(file.name)) { problems.push(`${file.name}: only .md and .txt files`); continue; }
+      if (/\.(pdf|docx)$/i.test(file.name)) {
+        if (file.size > MAX_FILE_BYTES) { problems.push(`${file.name}: too big (max 10 MB)`); continue; }
+        toCheck.push(file);
+        continue;
+      }
+      if (/\.doc$/i.test(file.name)) { problems.push(`${file.name}: an old Word file. Open it in Word, use Save As > Word Document (.docx), then upload that`); continue; }
+      if (!/\.(md|txt)$/i.test(file.name)) { problems.push(`${file.name}: only PDF, Word (.docx), .txt and .md files`); continue; }
       if (file.size > MAX_UPLOAD_BYTES) { problems.push(`${file.name}: too big (max 150 KB); split it`); continue; }
       const text = await file.text();
       const { ok, detail } = await api("/api/v1/setup/knowledge", { method: "POST", body: { title: "", body: text, source: file.name } });
       if (ok) done += 1; else problems.push(`${file.name}: ${detail || "couldn't be added"}`);
     }
-    await refreshOverview();
+    if (done) await refreshOverview();
+    state.upload = { files: toCheck, index: 0, added: done, problems };
+    nextUpload();
+  }
+
+  async function readFile(file) {
+    const res = await fetch(`${API}/api/v1/setup/knowledge/extract?filename=${encodeURIComponent(file.name)}`, {
+      method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
+    });
+    if (res.status === 401) { showLogin("Your session has ended. Sign in again to continue."); throw new SignedOut(); }
+    let data = null;
+    try { data = await res.json(); } catch { /* empty */ }
+    return { ok: res.ok, data, detail: data && typeof data.detail === "string" ? data.detail : null };
+  }
+
+  // Shows the next PDF or Word file to check, or the summary when there are none left.
+  async function nextUpload() {
+    const up = state.upload;
+    if (!up) return;
+    while (up.index < up.files.length) {
+      const file = up.files[up.index];
+      els.main.replaceChildren(sectionHead("Reading the file", `Reading ${file.name}...`));
+      let res;
+      try { res = await readFile(file); } catch (err) {
+        if (err instanceof SignedOut) return;
+        res = { ok: false, detail: "Can't reach the server. Check your connection and try again." };
+      }
+      if (res.ok) { openEditor(null, res.data); return; }
+      up.problems.push(`${file.name}: ${res.detail || "couldn't be read"}`);
+      up.index += 1;
+    }
+    state.upload = null;
     go("knowledge");
     setTimeout(() => {
-      if (done) notice(els.main, `Added ${done} document${done === 1 ? "" : "s"}. The assistant can use ${done === 1 ? "it" : "them"} straight away.`);
-      if (problems.length) notice(els.main, problems.join(". ") + ".", "stop");
+      if (up.added) notice(els.main, `Added ${up.added} document${up.added === 1 ? "" : "s"}. The assistant can use ${up.added === 1 ? "it" : "them"} straight away.`);
+      if (up.problems.length) notice(els.main, up.problems.map((t) => (/[.!?]$/.test(t) ? t : `${t}.`)).join(" "), "stop", { keep: true });
     }, 50);
   }
 
-  async function openEditor(docId) {
+  function uploadStep(added) {
+    const up = state.upload;
+    if (!up) return false;
+    if (added) up.added += 1;
+    up.index += 1;
+    nextUpload();
+    return true;
+  }
+
+  async function openEditor(docId, preview) {
     let doc = { title: "", category: "general", body: "" };
-    if (docId) {
+    if (preview) {
+      doc = { title: preview.title, category: "general", body: preview.body };
+    } else if (docId) {
       const { ok, data } = await api(`/api/v1/setup/knowledge/${encodeURIComponent(docId)}`);
       if (!ok) { notice(els.main, "That document no longer exists.", "stop"); return; }
       doc = data;
@@ -597,7 +652,11 @@
     count();
 
     const save = button(docId ? "Save changes" : "Add document", "btn-primary btn-inline", null, "submit");
-    const cancel = button("Cancel", "btn-quiet", () => go("knowledge"));
+    const up = preview ? state.upload : null;
+    const more = up && up.files.length > up.index + 1;
+    const cancel = up
+      ? button(more ? "Skip this file" : "Don't add it", "btn-quiet", () => { up.problems.push(`${preview.source}: skipped`); uploadStep(false); })
+      : button("Cancel", "btn-quiet", () => go("knowledge"));
     const buttons = el("div", "editor-buttons");
     buttons.append(save, cancel);
     if (docId) {
@@ -619,13 +678,30 @@
       e.preventDefault();
       if (!body.value.trim()) { notice(form, "The document is empty.", "stop"); body.focus(); return; }
       save.disabled = true;
-      const payload = { title: title.value, category: category.value, body: body.value };
+      const payload = { title: title.value, category: category.value, body: body.value,
+                        ...(preview ? { source: preview.source } : {}) };
       const { ok, detail } = await api(docId ? `/api/v1/setup/knowledge/${encodeURIComponent(docId)}` : "/api/v1/setup/knowledge",
         { method: docId ? "PUT" : "POST", body: payload }).finally(() => { save.disabled = false; });
       if (!ok) { notice(form, detail || "Couldn't save. Try again.", "stop"); return; }
       await refreshOverview();
+      if (preview && uploadStep(true)) return;
       go("knowledge", docId ? "Saved. The assistant uses the new version from the next message." : "Added. The assistant can use it straight away.");
     });
+    if (preview) {
+      const count = up && up.files.length > 1 ? ` (file ${up.index + 1} of ${up.files.length})` : "";
+      const what = [preview.pages ? `${preview.pages} page${preview.pages === 1 ? "" : "s"}` : null,
+                    `${preview.words.toLocaleString()} words`].filter(Boolean).join(", ");
+      els.main.append(sectionHead(`Check the text from ${preview.source}${count}`,
+        `This is the text found in the file (${what}). Fix anything that came out wrong, then add it. Lines that start with "## " are sections: the assistant searches and quotes them by name.`));
+      for (const w of preview.warnings) els.main.append(el("p", "setup-notice tone-wait preview-warning", w));
+      const found = el("div", "preview-sections");
+      found.append(el("span", "preview-label", preview.sections.length ? `Sections found (${preview.sections.length}):` : "Sections found: none"));
+      for (const name of preview.sections.slice(0, 30)) found.append(el("span", "pill", name));
+      if (preview.sections.length > 30) found.append(el("span", "muted", `and ${preview.sections.length - 30} more`));
+      els.main.append(found, form);
+      title.focus();
+      return;
+    }
     els.main.append(sectionHead(docId ? "Edit document" : "New document",
       "Write it the way you'd explain it to a new team member. Short sections with headings work best."), form);
     (docId ? body : title).focus();

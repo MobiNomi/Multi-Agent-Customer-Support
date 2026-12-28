@@ -67,7 +67,7 @@ def test_customer_resets_a_forgotten_password(anon):
     assert login(anon, FATIMA, DEMO_PASSWORD, "neel-threads").status_code == 401
     assert login(anon, FATIMA, NEW_PASSWORD, "neel-threads").status_code == 200
     again = anon.post("/api/v1/account/reset-password", json={"token": secret, "password": "another-pass-99"})
-    assert again.status_code == 410 and "expired or was already used" in again.json()["detail"]
+    assert again.status_code == 410 and "already been used" in again.json()["detail"]
 
 
 def test_reset_signs_out_every_other_session(anon):
@@ -94,23 +94,27 @@ def test_team_members_reset_through_the_console(anon):
     assert anon.get("/api/v1/staff/me").json()["email"] == USMAN          # staff cookie, not customer cookie
 
 
-def test_reset_links_expire_are_replaced_and_are_rate_limited(anon):
+def test_reset_links_expire_and_are_rate_limited(anon):
     forgot(anon, ALI)
     first, _ = last_link(anon, "reset_password")
     forgot(anon, ALI)
     second, _ = last_link(anon, "reset_password")
     check = lambda t: anon.post("/api/v1/account/links/check", json={"token": t, "purpose": "reset_password"})
-    assert check(first).status_code == 410 and check(second).status_code == 200     # newest link wins
+    assert check(first).status_code == 200 and check(second).status_code == 200     # asking twice breaks nothing
     with session_scope() as s:
         for link in s.query(AccountLink):
             link.expires_at = link.expires_at - timedelta(hours=2)
-    assert check(second).status_code == 410                                        # an hour later: expired
+    dead = check(second)
+    assert dead.status_code == 410 and dead.json()["reason"] == "expired"          # an hour later: expired
+    assert "work for 1 hour" in dead.json()["detail"] and dead.json()["can_renew"] is True
 
     forgot(anon, ALI)                                  # third request this hour: still answered, but no email
     assert sum(m["kind"] == "reset_password" for m in outbox(anon)) == 3
     forgot(anon, ALI)
     assert sum(m["kind"] == "reset_password" for m in outbox(anon)) == 3
-    assert check("made-up-token").status_code == 410
+    made_up = check("made-up-token")
+    assert made_up.status_code == 410 and made_up.json()["reason"] == "unknown"
+    assert made_up.json()["can_renew"] is False and "cut long links" in made_up.json()["detail"]
     assert anon.post("/api/v1/account/links/check", json={"token": second, "purpose": "invite"}).status_code == 410
 
 
@@ -205,8 +209,8 @@ def test_owner_can_ask_for_the_confirmation_again(anon):
         assert anon.post("/api/v1/setup/verification-email").status_code == 200
     assert anon.post("/api/v1/setup/verification-email").status_code == 429     # 3 an hour, then wait
     latest, _ = last_link(anon, "verify_email")
-    assert anon.post("/api/v1/account/verify-email", json={"token": first}).status_code == 410
-    assert anon.post("/api/v1/account/verify-email", json={"token": latest}).status_code == 200
+    assert anon.post("/api/v1/account/verify-email", json={"token": first}).status_code == 200   # any of them works
+    assert anon.post("/api/v1/account/verify-email", json={"token": latest}).status_code == 410  # ...once
     assert anon.post("/api/v1/setup/verification-email").status_code == 409     # already open
 
 
@@ -263,7 +267,7 @@ def test_owner_can_send_a_new_invite_link_and_cancel_an_invite(anon):
     assert res.status_code == 200 and res.json()["member"]["status"] == "invited"
     second, _ = last_link(anon, "invite")
     check = lambda t: anon.post("/api/v1/account/links/check", json={"token": t, "purpose": "invite"}).status_code
-    assert check(first) == 410 and check(second) == 200
+    assert check(first) == 200 and check(second) == 200          # the first email still works too
 
     anon.post(f"/api/v1/setup/team/{member['id']}/disable", headers=usman)          # cancel the invite
     assert check(second) == 410
@@ -388,3 +392,91 @@ def test_old_databases_keep_their_businesses_open(tmp_path, monkeypatch):
     connection.init_db()
     with session_scope() as s:
         assert s.get(Business, "BIZ-2").verified_at is None
+
+
+# ---------- links that keep working, and a new one when they don't ----------
+
+def check_link(client, token, purpose="reset_password"):
+    return client.post("/api/v1/account/links/check", json={"token": token, "purpose": purpose})
+
+
+def renew(client, token, purpose="reset_password"):
+    return client.post("/api/v1/account/links/renew", json={"token": token, "purpose": purpose})
+
+
+def test_using_one_link_cancels_the_others_from_the_same_person(anon):
+    forgot(anon, ALI)
+    first, _ = last_link(anon, "reset_password")
+    forgot(anon, ALI)
+    second, _ = last_link(anon, "reset_password")
+    assert anon.post("/api/v1/account/reset-password", json={"token": first, "password": NEW_PASSWORD}).status_code == 200
+    dead = check_link(anon, second)
+    assert dead.status_code == 410 and dead.json()["reason"] == "used"
+    assert "sign in with that password" in dead.json()["detail"] and dead.json()["sign_in"] == "/b/acmecloud"
+
+
+def test_an_expired_reset_link_can_email_a_new_one_to_the_same_account(anon):
+    forgot(anon, FATIMA, business="neel-threads")
+    old, _ = last_link(anon, "reset_password")
+    with session_scope() as s:
+        for link in s.query(AccountLink):
+            link.expires_at = link.expires_at - timedelta(hours=2)
+    dead = check_link(anon, old).json()
+    assert dead["reason"] == "expired" and dead["can_renew"] and dead["sign_in"] == "/b/neel-threads"
+    res = renew(anon, old)
+    assert res.status_code == 202 and res.json()["sent"] is True and "f***@example.com" in res.json()["detail"]
+    fresh, mail = last_link(anon, "reset_password")
+    assert fresh != old and mail["to"] == FATIMA                      # to the account's own address only
+    assert check_link(anon, fresh).status_code == 200
+
+
+def test_renewing_respects_the_hourly_limit_and_unknown_links(anon):
+    forgot(anon, ALI)
+    token, _ = last_link(anon, "reset_password")
+    assert renew(anon, token).json()["sent"] is True
+    assert renew(anon, token).json()["sent"] is True
+    over = renew(anon, token).json()                                  # a 4th reset email this hour
+    assert over["sent"] is False and "several links" in over["detail"]
+    unknown = renew(anon, "cut-off-tok")
+    assert unknown.status_code == 202 and unknown.json()["sent"] is False
+
+
+def test_a_used_confirmation_link_says_the_email_is_already_confirmed(anon):
+    signup(anon)
+    secret, _ = last_link(anon, "verify_email")
+    assert anon.post("/api/v1/account/verify-email", json={"token": secret}).status_code == 200
+    dead = check_link(anon, secret, "verify_email").json()
+    assert "already confirmed" in dead["detail"] and dead["can_renew"] is False and dead["sign_in"] == "/setup"
+
+
+def test_an_expired_invite_can_be_sent_again_by_the_invited_person(anon):
+    usman = owner_headers(anon)
+    anon.post("/api/v1/setup/team", headers=usman, json={"name": "Bilal", "email": "bilal@neelthreads.example"})
+    old, _ = last_link(anon, "invite")
+    with session_scope() as s:
+        for link in s.query(AccountLink):
+            link.expires_at = link.expires_at - timedelta(days=8)
+    assert check_link(anon, old, "invite").json()["can_renew"] is True
+    res = renew(anon, old, "invite")
+    assert res.json()["sent"] is True
+    fresh, mail = last_link(anon, "invite")
+    assert mail["to"] == "bilal@neelthreads.example" and "Usman Tariq invited you" in mail["subject"]
+    anon.post("/api/v1/account/accept-invite", json={"token": fresh, "password": "bilal-own-pass-1"})
+    joined = renew(anon, old, "invite").json()
+    assert joined["sent"] is False and "already joined" in joined["detail"]
+
+
+def test_emails_with_links_have_a_button_and_a_testing_note_for_local_addresses():
+    from app.email.service import Email, html_body, local_note, plain_text
+    url = "http://127.0.0.1:8000/account#reset=abc_DEF-123"
+    mail = Email(to="a@b.pk", subject="Reset", text=f"Hi,\n\nChoose a new password here:\n\n{url}\n\nThanks.",
+                 kind="reset_password", action_url=url, action_label="Choose a new password")
+    body = html_body(mail)
+    assert f'href="{url}"' in body and ">Choose a new password</a>" in body
+    assert "Button not working? Copy this address" in body and "only in a browser" in body
+    assert "Testing note" in plain_text(mail) and url in plain_text(mail)
+    live = Email(to="a@b.pk", subject="Reset", text="Hi", kind="reset_password",
+                 action_url="https://help.shop.pk/account#reset=abc")
+    assert local_note(live) is None and "Testing note" not in html_body(live)
+    plain = Email(to="a@b.pk", subject="Test", text="Hello", kind="test")
+    assert html_body(plain) is None and plain_text(plain) == "Hello"

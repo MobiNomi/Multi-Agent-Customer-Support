@@ -71,6 +71,7 @@ class Settings:
     chat_messages_per_minute: int
     max_tickets_per_hour: int
     action_confirm_minutes: int
+    chat_retention_days: int
     business_signup_enabled: bool
     business_signups_per_hour: int
     memory_database_url: Optional[str]
@@ -129,6 +130,7 @@ def get_settings() -> Settings:
         chat_messages_per_minute=int(os.getenv("CHAT_MESSAGES_PER_MINUTE", "10")),
         max_tickets_per_hour=int(os.getenv("MAX_TICKETS_PER_HOUR", "3")),
         action_confirm_minutes=int(os.getenv("ACTION_CONFIRM_MINUTES", "30")),
+        chat_retention_days=max(0, int(os.getenv("CHAT_RETENTION_DAYS", "180"))),
         business_signup_enabled=_bool(os.getenv("BUSINESS_SIGNUP_ENABLED"), True),
         business_signups_per_hour=int(os.getenv("BUSINESS_SIGNUPS_PER_HOUR", "3")),
         memory_database_url=os.getenv("MEMORY_DATABASE_URL") or None,

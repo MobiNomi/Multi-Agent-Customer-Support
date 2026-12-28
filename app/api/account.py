@@ -6,8 +6,10 @@ The page for all of them is /account (app/static/account.html). Links in emails 
 from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from app import privacy
 from app.auth import accounts
 from app.auth.dependencies import COOKIE_NAME, STAFF_COOKIE_NAME, get_current_customer, get_current_staff
 from app.auth.links import LinkInvalid
@@ -97,13 +99,31 @@ def forgot_password(body: ForgotPassword, request: Request, background: Backgrou
     return {"detail": FORGOT_DETAIL}
 
 
-@router.post("/api/v1/account/links/check", response_model=LinkInfo)
+@router.post("/api/v1/account/links/check", response_model=LinkInfo,
+             responses={410: {"description": "The link doesn't work: `reason` is unknown (cut off or wrong), "
+                                             "expired, used or removed; `can_renew` says whether "
+                                             "/links/renew can email a new one; `sign_in` is where to sign in."}})
 def check_link(body: LinkCheck):
     """Whether a link still works, and who it's for (name, a hint of the email, the business)."""
     try:
         return accounts.link_info(body.token, body.purpose).__dict__
     except LinkInvalid as exc:
-        _gone(exc)
+        dead = accounts.dead_link(body.token, body.purpose, exc)
+        return JSONResponse(status_code=410, content=dead.__dict__)
+
+
+@router.post("/api/v1/account/links/renew", status_code=202, response_model=dict)
+def renew_link(body: LinkCheck, request: Request, background: BackgroundTasks):
+    """"Email me a new link" from a link that expired or was used. The new link goes to the account's own
+    email address, so this only helps the person who received the first one."""
+    allowed, retry_after = request.app.state.reset_limiter.hit(request.client.host if request.client else "unknown")
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Too many requests from this network. Try again later.",
+                            headers={"Retry-After": str(retry_after)})
+    detail, email = accounts.renew_link(body.token, body.purpose, base_url(request))
+    if email is not None:
+        background.add_task(send, email)
+    return {"detail": detail, "sent": email is not None}
 
 
 @router.post("/api/v1/account/reset-password", response_model=Done)
@@ -170,3 +190,40 @@ def change_customer_password(body: ChangePassword, response: Response,
 def change_staff_password(body: ChangePassword, response: Response, user: AuthUser = Depends(get_current_staff)):
     """A signed-in team member changes their password."""
     return _change(user, body, response)
+
+
+# ---------- your data ----------
+
+class DeleteAccount(BaseModel):
+    password: str = Field(..., max_length=256, description="The customer's current password, to confirm.")
+
+
+@router.get("/api/v1/auth/my-data", responses={200: {"description": "A JSON file with everything kept about "
+                                                                    "the signed-in customer."}})
+def download_my_data(request: Request, user: AuthUser = Depends(get_current_customer)):
+    """Everything the system keeps about the signed-in customer: account, orders, payments, tickets,
+    requests and chats, as a JSON file to download."""
+    data = privacy.export_customer(user.id, request.app.state.graph)
+    stamp = data["exported_at"][:10]
+    name = f"my-data-{user.business_slug or 'support'}-{stamp}.json"
+    return JSONResponse(content=data, headers={"Content-Disposition": f'attachment; filename="{name}"',
+                                               "Cache-Control": "no-store"})
+
+
+@router.post("/api/v1/auth/delete-account", response_model=Done)
+def delete_my_account(body: DeleteAccount, request: Request, response: Response,
+                      user: AuthUser = Depends(get_current_customer)):
+    """Close the signed-in customer's account and delete their personal data, after checking their password.
+    Past orders and payments stay with the business, without the customer's name or email."""
+    try:
+        accounts.confirm_password(user.id, body.password)
+    except AccountLocked as exc:
+        _locked(exc)
+    except accounts.WrongPassword:
+        raise HTTPException(status_code=400, detail="That password isn't right.")
+    privacy.delete_customer(user.id, request.app.state.graph.checkpointer)
+    response.delete_cookie(COOKIE_NAME, path="/")
+    back = f"/b/{user.business_slug}" if user.business_slug else "/"
+    return Done(detail=f"Your account at {user.business_name} has been deleted, with your chats, tickets and "
+                       "personal details. Records of past orders and payments stay with the business, without "
+                       "your name or email.", redirect=back)
