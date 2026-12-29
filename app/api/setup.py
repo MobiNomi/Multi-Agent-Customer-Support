@@ -3,6 +3,7 @@
 - create a business (public sign-up, rate-limited; off with BUSINESS_SIGNUP_ENABLED=false)
 - business profile: name, assistant name, what you sell, tone, greeting, support email, currency
 - help documents: add, edit, delete, and test what the assistant finds for a question
+- customer words: word rules ("car, gari -> vehicle") and the searches that found nothing
 - team: add support agents or owners, change roles, remove access
 
 Everything except sign-up needs an owner session (the staff console cookie, role "owner").
@@ -19,7 +20,7 @@ from app.auth import accounts
 from app.auth.dependencies import STAFF_COOKIE_NAME, get_current_owner
 from app.auth.service import AuthUser, EmailTaken, authenticate, validate_registration
 from app.auth.session import start_session
-from app.business import extract, knowledge, team
+from app.business import extract, knowledge, team, words
 from app.business.service import (CURRENCIES, TONES, BusinessNotFound, SlugTaken, create_business, get_profile,
                                   update_profile, validate_slug)
 from app.config import get_settings
@@ -51,6 +52,7 @@ class SetupProgress(BaseModel):
     customers: int
     profile_done: bool = Field(description="The owner described the business and set a greeting.")
     email_confirmed: bool = Field(True, description="The owner confirmed their email, so the help page is open.")
+    missed_searches: int = Field(0, description="Customer searches that found nothing and still do.")
 
 
 class SetupOverview(BaseModel):
@@ -126,10 +128,62 @@ class SearchHit(BaseModel):
     text: str
 
 
+class AddedWord(BaseModel):
+    word: str = Field(description="The customer's word, e.g. car")
+    added: str = Field(description="What was searched for too, e.g. vehicle")
+
+
 class SearchTestResult(BaseModel):
     query: str
     results: List[SearchHit]
     note: str
+    also_searched: List[AddedWord] = Field([], description="Words added by your word rules and the built-in list.")
+    unknown_words: List[str] = Field([], description="The question's words your documents never use.")
+
+
+class WordRuleOut(BaseModel):
+    id: int
+    customer_words: List[str] = Field(examples=[["car", "gari", "automobile"]])
+    document_words: str = Field(examples=["vehicle"])
+    in_documents: bool = Field(description="False: your documents don't use these words yet, so the rule finds nothing.")
+    updated_at: Optional[str]
+    updated_by: Optional[str]
+
+
+class BuiltInWord(BaseModel):
+    customer_words: str
+    document_words: str
+
+
+class WordList(BaseModel):
+    rules: List[WordRuleOut]
+    built_in: List[BuiltInWord]
+    max_rules: int = words.MAX_RULES
+
+
+class WordRuleIn(BaseModel):
+    customer_words: str = Field(..., max_length=2000, description="Separated by commas.", examples=["car, gari, automobile"])
+    document_words: str = Field(..., max_length=200, examples=["vehicle"])
+
+
+class WordRuleSaved(BaseModel):
+    rule: WordRuleOut
+    merged: bool = Field(description="True: the words were added to your rule for the same document word.")
+    note: str
+
+
+class MissedSearchOut(BaseModel):
+    id: int
+    query: str = Field(description="The assistant's search, with emails and long numbers hidden.")
+    times: int
+    words: List[str] = Field(description="Its words your documents don't use.")
+    first_seen: Optional[str]
+    last_seen: Optional[str]
+
+
+class MissedList(BaseModel):
+    searches: List[MissedSearchOut]
+    days: int = words.MISSED_DAYS
 
 
 class Member(BaseModel):
@@ -182,7 +236,8 @@ def _progress(business_id: str, profile) -> SetupProgress:
                                             Customer.disabled_at.is_(None)).count())
         customers = s.query(Customer).filter(Customer.business_id == business_id, Customer.role == "customer").count()
     return SetupProgress(documents=docs, team_members=members, customers=customers,
-                         profile_done=bool(profile.about and profile.greeting), email_confirmed=profile.is_open)
+                         profile_done=bool(profile.about and profile.greeting), email_confirmed=profile.is_open,
+                         missed_searches=words.open_count(business_id))
 
 
 def _bad(exc: Exception, status: int = 422):
@@ -367,12 +422,79 @@ def delete_document(doc_id: str, owner: AuthUser = Depends(get_current_owner)):
 @router.post("/knowledge/search", response_model=SearchTestResult)
 def test_search(body: SearchTest, owner: AuthUser = Depends(get_current_owner)):
     """What the assistant would find in your documents for a customer's question (no AI call, no cost)."""
-    results = knowledge.knowledge_for(owner.business_id).search(body.query, k=get_settings().retrieval_top_k)
-    hits = [SearchHit(source=r.chunk.header, score=round(r.score, 2), text=r.chunk.text[:600]) for r in results]
+    found = knowledge.knowledge_for(owner.business_id).lookup(body.query, k=get_settings().retrieval_top_k)
+    hits = [SearchHit(source=r.chunk.header, score=round(r.score, 2), text=r.chunk.text[:600]) for r in found.results]
     note = ("The assistant answers from these sections." if hits else
-            "Nothing matched. The assistant would say it doesn't know and offer a person. Add a document that "
-            "answers this question.")
-    return SearchTestResult(query=body.query, results=hits, note=note)
+            "Nothing matched. The assistant would say it doesn't know and offer a person. If your documents "
+            "call it something else, tell the assistant which word they use. If they don't cover it, add a "
+            "document that answers this question.")
+    return SearchTestResult(query=body.query, results=hits, note=note,
+                            also_searched=[AddedWord(word=w, added=a) for w, a in found.words.added],
+                            unknown_words=found.words.unknown)
+
+
+# ---------- customer words ----------
+
+@router.get("/words", response_model=WordList)
+def list_words(owner: AuthUser = Depends(get_current_owner)):
+    """Your word rules, and the ones built in for every business."""
+    return WordList(rules=words.list_rules(owner.business_id),
+                    built_in=[BuiltInWord(customer_words=c, document_words=d) for c, d in words.built_in()])
+
+
+@router.post("/words", response_model=WordRuleSaved, status_code=201)
+def add_words(body: WordRuleIn, owner: AuthUser = Depends(get_current_owner)):
+    """When customers say one of `customer_words`, also search for `document_words`. A rule for a document word
+    you already have a rule for is added to that rule."""
+    try:
+        rule, merged, note = words.save_rule(owner.business_id, body.customer_words, body.document_words,
+                                             author=owner.name)
+    except words.WordError as exc:
+        _bad(exc)
+    return WordRuleSaved(rule=rule, merged=merged, note=note)
+
+
+@router.put("/words/{rule_id}", response_model=WordRuleSaved)
+def update_words(rule_id: int, body: WordRuleIn, owner: AuthUser = Depends(get_current_owner)):
+    try:
+        rule, merged, note = words.save_rule(owner.business_id, body.customer_words, body.document_words,
+                                             rule_id=rule_id, author=owner.name)
+    except words.RuleNotFound as exc:
+        _bad(exc, 404)
+    except words.WordError as exc:
+        _bad(exc)
+    return WordRuleSaved(rule=rule, merged=merged, note=note)
+
+
+@router.delete("/words/{rule_id}", status_code=204)
+def delete_words(rule_id: int, owner: AuthUser = Depends(get_current_owner)):
+    try:
+        words.delete_rule(owner.business_id, rule_id)
+    except words.RuleNotFound as exc:
+        _bad(exc, 404)
+    return Response(status_code=204)
+
+
+@router.get("/missed", response_model=MissedList)
+def list_missed(owner: AuthUser = Depends(get_current_owner)):
+    """Searches the assistant made for customers in the last 90 days that found nothing, and still find
+    nothing today. Most frequent first."""
+    return MissedList(searches=words.missed(owner.business_id))
+
+
+@router.post("/missed/{miss_id}/dismiss", status_code=204)
+def dismiss_missed(miss_id: int, owner: AuthUser = Depends(get_current_owner)):
+    try:
+        words.dismiss(owner.business_id, miss_id)
+    except words.RuleNotFound as exc:
+        _bad(exc, 404)
+    return Response(status_code=204)
+
+
+@router.post("/missed/dismiss-all", status_code=204)
+def dismiss_all_missed(owner: AuthUser = Depends(get_current_owner)):
+    words.dismiss_all(owner.business_id)
+    return Response(status_code=204)
 
 
 # ---------- team ----------

@@ -4,7 +4,7 @@
 - delete_customer: the customer's account is closed and their personal data deleted. Past orders and
   payments stay with the business for its accounts, without the name or email.
 - cleanup: run once a day. Deletes chats nobody has written in for CHAT_RETENTION_DAYS (0 = keep them),
-  old guardrail and email records, and long-dead email links.
+  old guardrail and email records, missed searches nobody repeated, and long-dead email links.
 
 Chats live in the conversation memory (the LangGraph checkpointer). The `conversations` table remembers
 which chats exist, who they belong to and when they were last used, so they can be found again.
@@ -16,8 +16,8 @@ from typing import Dict, Iterable, List, Optional
 from app.config import get_settings
 from app.database.connection import session_scope
 from app.database.models import (STAFF_ROLES, AccountLink, Business, Conversation, ConversationUpdate, Customer,
-                                 EmailLog, GuardrailEvent, Order, Payment, PendingAction, SupportTicket,
-                                 TicketReply, utcnow_naive)
+                                 EmailLog, GuardrailEvent, MissedSearch, Order, Payment, PendingAction,
+                                 SupportTicket, TicketReply, utcnow_naive)
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +213,8 @@ def cleanup(checkpointer, days: Optional[int] = None) -> Dict[str, int]:
             counts["guardrail_events"] = s.query(GuardrailEvent).filter(GuardrailEvent.created_at < cutoff) \
                 .delete(synchronize_session=False)
             counts["email_log"] = s.query(EmailLog).filter(EmailLog.created_at < cutoff) \
+                .delete(synchronize_session=False)
+            counts["missed_searches"] = s.query(MissedSearch).filter(MissedSearch.last_seen < cutoff) \
                 .delete(synchronize_session=False)
         counts["dead_links"] = s.query(AccountLink).filter(
             AccountLink.expires_at < now - timedelta(days=DEAD_LINKS_KEPT_DAYS)).delete(synchronize_session=False)

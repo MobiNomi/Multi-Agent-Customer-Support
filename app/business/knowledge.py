@@ -1,8 +1,8 @@
 """Each business's own help documents, kept in the database, and a search index per business.
 
-Owners add, edit and delete documents in the setup panel. Every change bumps the business's
-`knowledge_version`; the next search notices the new number and rebuilds that business's index
-(also in other server processes, since the number lives in the database).
+Owners add, edit and delete documents (and word rules, see app/business/words.py) in the setup panel.
+Every change bumps the business's `knowledge_version`; the next search notices the new number and rebuilds
+that business's index (also in other server processes, since the number lives in the database).
 """
 import re
 import threading
@@ -13,9 +13,10 @@ from typing import Dict, List, Optional, Tuple
 
 from app.config import get_settings
 from app.database.connection import session_scope
-from app.database.models import Business, KnowledgeDoc, utcnow_naive
+from app.database.models import Business, KnowledgeDoc, SearchWord, utcnow_naive
 from app.rag.documents import Document, clean_text, load_documents, parse_frontmatter
 from app.rag.knowledge_base import KnowledgeBase
+from app.rag.synonyms import WordRule
 
 MAX_DOC_CHARS = 100_000        # about 15,000 words; split bigger manuals into several documents
 MAX_DOCS_PER_BUSINESS = 200
@@ -65,7 +66,8 @@ def _summary(d: KnowledgeDoc, now) -> dict:
             "stale": bool(d.updated_at and now - d.updated_at > timedelta(days=STALE_AFTER_DAYS))}
 
 
-def _bump(session, business_id: str) -> None:
+def bump(session, business_id: str) -> None:
+    """Note that the business's documents or word rules changed, so its search index is rebuilt."""
     b = session.get(Business, business_id)
     b.knowledge_version = max(b.knowledge_version or 0, 0) + 1
     b.updated_at = utcnow_naive()
@@ -98,6 +100,15 @@ def documents_for(business_id: str) -> List[Document]:
         return [Document(doc_id=d.doc_id, title=d.title, category=d.category,
                          updated=d.updated_at.date().isoformat() if d.updated_at else None,
                          text=d.body, source=d.source) for d in rows]
+
+
+def rules_for(business_id: str) -> List[WordRule]:
+    """The owner's word rules, in the form the search reads."""
+    with session_scope() as s:
+        rows = (s.query(SearchWord).filter(SearchWord.business_id == business_id)
+                .order_by(SearchWord.document_words).all())
+        return [WordRule(customer=tuple(w for w in r.customer_words.split("\n") if w), document=r.document_words)
+                for r in rows]
 
 
 # ---------- changing ----------
@@ -156,7 +167,7 @@ def save_doc(business_id: str, title: str, body: str, category: Optional[str] = 
             d = KnowledgeDoc(business_id=business_id, doc_id=new_id, title=title, category=category, body=text,
                              source=source[:200], created_at=now, updated_at=now, updated_by=author)
             s.add(d)
-        _bump(s, business_id)
+        bump(s, business_id)
         s.flush()
         return _summary(d, now)
 
@@ -168,7 +179,7 @@ def delete_doc(business_id: str, doc_id: str) -> None:
         if d is None:
             raise DocNotFound("Document not found.")
         s.delete(d)
-        _bump(s, business_id)
+        bump(s, business_id)
 
 
 def import_folder(business_id: str, folder: Path, author: str = "starter documents") -> int:
@@ -187,7 +198,7 @@ def import_folder(business_id: str, folder: Path, author: str = "starter documen
             else:
                 d.title, d.category, d.body, d.source, d.updated_at, d.updated_by = (
                     doc.title, doc.category, doc.text, doc.source, now, author)
-        _bump(s, business_id)
+        bump(s, business_id)
     return len(docs)
 
 
@@ -230,7 +241,8 @@ def knowledge_for(business_id: Optional[str]) -> KnowledgeBase:
             return cached[1]
     settings = get_settings()
     from app.rag.chunking import chunk_documents
-    kb = KnowledgeBase(chunk_documents(documents_for(business_id), settings.chunk_max_chars, settings.chunk_overlap))
+    kb = KnowledgeBase(chunk_documents(documents_for(business_id), settings.chunk_max_chars, settings.chunk_overlap),
+                       rules_for(business_id))
     with _lock:
         _cache[business_id] = (version, kb)
         while len(_cache) > MAX_CACHED_INDEXES:

@@ -52,6 +52,37 @@ class KnowledgeDoc(Base):
     updated_by = Column(String, nullable=True)               # name of whoever saved it last
 
 
+class SearchWord(Base):
+    """An owner's word rule: when a customer's search uses one of these words, also search for the word the
+    documents use ("car, gari, automobile" -> "vehicle"). See app/business/words.py."""
+    __tablename__ = "search_words"
+    __table_args__ = (UniqueConstraint("business_id", "document_words", name="uq_search_words_business_doc"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    business_id = Column(String, ForeignKey("businesses.id"), nullable=False, index=True)
+    customer_words = Column(Text, nullable=False)            # one word or short phrase per line, lowercase
+    document_words = Column(String, nullable=False)          # lowercase: "vehicle"
+    created_at = Column(DateTime, default=utcnow_naive)
+    updated_at = Column(DateTime, default=utcnow_naive)
+    updated_by = Column(String, nullable=True)
+
+
+class MissedSearch(Base):
+    """A search the assistant made for a customer that found nothing in the business's documents, so the
+    owner can add a word rule or a document. Counted per search text; never linked to a customer, and
+    numbers and email addresses in it are masked."""
+    __tablename__ = "missed_searches"
+    __table_args__ = (UniqueConstraint("business_id", "query", name="uq_missed_searches_business_query"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    business_id = Column(String, ForeignKey("businesses.id"), nullable=False, index=True)
+    query = Column(String, nullable=False)                   # lowercase, e.g. "car delivery time"
+    times = Column(Integer, nullable=False, default=1)
+    first_seen = Column(DateTime, default=utcnow_naive)
+    last_seen = Column(DateTime, default=utcnow_naive, index=True)
+    dismissed_at = Column(DateTime, nullable=True)           # the owner hid it; it stays hidden
+
+
 def _business_fk():
     return Column(String, ForeignKey("businesses.id"), nullable=True, index=True)
 

@@ -10,7 +10,7 @@ It includes a working chat website with customer accounts, a staff console where
 ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-multi--agent-1C3C3C)
 ![Groq](https://img.shields.io/badge/LLM-Groq-F55036)
-![Tests](https://img.shields.io/badge/tests-340-2EA44F)
+![Tests](https://img.shields.io/badge/tests-364-2EA44F)
 ![Postgres](https://img.shields.io/badge/DB-SQLite%20%7C%20Postgres-336791?logo=postgresql&logoColor=white)
 
 ![Chat page with a Technical desk reply and the "Behind this reply" panel](docs/chat-page.png)
@@ -57,7 +57,7 @@ A customer types a question into the chat page. Behind it, an AI team handles th
 - **Staff console** at `/staff`: support staff approve or reject refunds and answer tickets. Their decisions and replies appear in the customer's chat as messages from the support team.
 - **Human handoff**: when a customer asks for a person or is very upset, the system opens an escalated ticket and tells them their ticket number.
 - **Many businesses, one system**: each business has its own help page at `/b/<link-name>`, and its customers, documents, requests and team are never visible to any other business.
-- **Setup panel** at `/setup`: a business owner signs up, describes the business and how the assistant should talk, adds help documents (typed, pasted or uploaded), tests what the assistant would find for a question, and adds support agents.
+- **Setup panel** at `/setup`: a business owner signs up, describes the business and how the assistant should talk, adds help documents (typed, pasted or uploaded), tests what the assistant would find for a question, teaches it the words customers use (*gari* means *vehicle*), sees which customer searches found nothing, and adds support agents.
 
 Main features:
 
@@ -78,9 +78,10 @@ Main features:
 | Conversation memory | Conversations are saved (SQLite file or Postgres) and continue after page reloads and server restarts. |
 | Chat website | Desk tabs on each reply, citation chips, ticket numbers, and a panel that shows exactly how each reply was produced. |
 | Loop protection | Agents get a limited number of tool rounds per message and can't repeat identical calls. |
+| Customer words | Owners tell the assistant which of their customers' words mean the same as their documents' words (*car, gari* → *vehicle*; *paise wapas* → *refund*), and see every customer search that found nothing, with one click to fix it. The AI also searches again with other words when a search finds nothing. |
 | Measured retrieval | A set of 38 customer questions scores the search quality, and a test fails if it gets worse. |
 | SQLite or Postgres | SQLite out of the box; set `DATABASE_URL` to Postgres and both the business data and the conversations move there. The whole test suite also runs on Postgres. |
-| Offline tests | 340 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
+| Offline tests | 364 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
 
 ---
 
@@ -356,7 +357,8 @@ Open http://127.0.0.1:8000/setup. In demo mode, sign in as either owner (passwor
 |---|---|
 | **Overview** | A checklist: describe the business, add documents, invite the team, and the help page link to copy and share. |
 | **Business profile** | Business name, the assistant's name, what you sell, tone (friendly, formal or brief), greeting, support email, currency. The assistant uses changes from the next message. |
-| **Help documents** | Add a document (typed or pasted), or upload **PDF, Word (.docx)**, `.md` or `.txt` files (several at once); edit and delete them. PDF and Word files open in a preview first, so the owner checks the text before adding it (see [Uploading PDF and Word files](#uploading-pdf-and-word-files)). Each shows its word count, who last changed it and when, and a warning once it's 90 days old. **Test a question** shows which sections the assistant would read for a customer's question, without calling the AI, so owners can find gaps before customers do. |
+| **Help documents** | Add a document (typed or pasted), or upload **PDF, Word (.docx)**, `.md` or `.txt` files (several at once); edit and delete them. PDF and Word files open in a preview first, so the owner checks the text before adding it (see [Uploading PDF and Word files](#uploading-pdf-and-word-files)). Each shows its word count, who last changed it and when, and a warning once it's 90 days old. **Test a question** shows which sections the assistant would read for a customer's question, without calling the AI, so owners can find gaps before customers do. It also shows the words it added and the question's words the documents never use, each with a fix button. |
+| **Customer words** | Word rules (*when customers say car, gari or automobile, also search for vehicle*), and the searches customers' questions led to that found nothing in the documents. Click a word in a missed search to add a rule; the search leaves the list once it finds something. The menu shows how many are waiting. See [When customers use different words](#when-customers-use-different-words). |
 | **Team** | Invite a support agent or owner by email, change roles, remove or restore access. A removed member is signed out at once. An owner can't remove or demote themselves, and every business keeps at least one active owner. |
 
 Business sign-up (`POST /api/v1/setup/signup`) creates the business and its owner in one step and signs the owner in. The help page opens to customers once the owner confirms their email (see [Accounts and email](#accounts-and-email)). It is rate-limited per IP address (`BUSINESS_SIGNUPS_PER_HOUR`, default 3) and can be turned off with `BUSINESS_SIGNUP_ENABLED=false`. The link name is made from the business name (`Chai Corner` becomes `/b/chai-corner`, then `chai-corner-2` if taken); words the app uses itself, such as `staff` and `setup`, are reserved. The same from the command line:
@@ -367,7 +369,7 @@ python -m scripts.create_business "Chai Corner" "Ahsan Raza" ahsan@chaicorner.co
 
 ### Upgrading an older database
 
-When the app starts on a database from before businesses existed, it adds the new columns, creates the **AcmeCloud** business, assigns every existing row to it, and imports the documents in `knowledge/` into it. In demo mode it also makes Hina AcmeCloud's owner and adds the Neel Threads demo store. Existing conversations, tickets and refund requests carry on as before.
+When the app starts on a database from before businesses existed, it adds the new columns, creates the **AcmeCloud** business, assigns every existing row to it, and imports the documents in `knowledge/` into it. In demo mode it also makes Hina AcmeCloud's owner and adds the Neel Threads demo store. Existing conversations, tickets and refund requests carry on as before. New tables (such as the word rules in v2.5) are created on start; in demo mode, Neel Threads gets its example word rules once, when that table first appears.
 
 ---
 
@@ -459,7 +461,7 @@ Customers look after their own data from **Account** in the chat page's top bar:
 |---|---|
 | Download my data | One JSON file with everything kept about them: account details, orders and payments, tickets with staff replies, requests, and every chat. Never the password hash. |
 | Delete my account | They type their password (wrong ones count towards the sign-in lockout) and tick a box. Their chats, tickets, waiting requests, email-change requests, chat updates, guardrail records, email links and the record of emails sent to them are deleted, and they are signed out everywhere. The account stays only as an empty shell (no name, email or password), because the business keeps past orders, payments and decided refunds for its accounts. The same email can sign up again. |
-| Old chats | Deleted automatically `CHAT_RETENTION_DAYS` days (default 180) after their last message, together with guardrail and email records older than that. The app checks when it starts and then once a day; `0` keeps chats forever. |
+| Old chats | Deleted automatically `CHAT_RETENTION_DAYS` days (default 180) after their last message, together with guardrail and email records and missed searches older than that. The app checks when it starts and then once a day; `0` keeps chats forever. |
 
 For business owners, when a customer asks by email:
 
@@ -529,7 +531,12 @@ Setup panel (owners only, using the staff session):
 | `GET` / `POST` | `/api/v1/setup/knowledge` | List documents / add one (`{"title", "category", "body", "source"}`) |
 | `POST` | `/api/v1/setup/knowledge/extract?filename=` | Read the text out of a PDF, Word, `.txt` or `.md` file sent as the request body, for the preview. Saves nothing: returns `title`, `body`, `sections`, `pages`, `words` and `warnings` |
 | `GET` / `PUT` / `DELETE` | `/api/v1/setup/knowledge/{doc_id}` | Read, replace or delete a document |
-| `POST` | `/api/v1/setup/knowledge/search` | What the assistant would find for a question (`{"query": "..."}`) |
+| `POST` | `/api/v1/setup/knowledge/search` | What the assistant would find for a question (`{"query": "..."}`), with `also_searched` (words added by rules) and `unknown_words` (words the documents never use) |
+| `GET` / `POST` | `/api/v1/setup/words` | List word rules and the built-in ones / add a rule (`{"customer_words": "car, gari", "document_words": "vehicle"}`; a rule for a document word you already have is added to that one) |
+| `PUT` / `DELETE` | `/api/v1/setup/words/{id}` | Replace or remove a word rule |
+| `GET` | `/api/v1/setup/missed` | Customer searches from the last 90 days that found nothing and still find nothing, most frequent first, with the words to fix |
+| `POST` | `/api/v1/setup/missed/{id}/dismiss` | Hide one missed search (it stays hidden) |
+| `POST` | `/api/v1/setup/missed/dismiss-all` | Hide them all |
 | `POST` | `/api/v1/setup/verification-email` | Send the "confirm your email" link again (3 an hour) |
 | `GET` / `POST` | `/api/v1/setup/team` | List the team / invite a member (`{"name", "email", "role"}`; returns `invite_link`) |
 | `POST` | `/api/v1/setup/team/{id}/invite-link` | A new invite link for someone who hasn't joined (the old one stops working) |
@@ -620,8 +627,26 @@ Every change to a business's documents bumps a version number on the business. T
 3. **Index.** Chunks are ranked with BM25:
    - Words are stemmed, so *refunded*, *refunds* and *refund* all match.
    - Words in headings count double.
-   - A small synonym list adds the document's word when a customer uses a different one (*yearly* becomes *annual*).
-4. **Search and answer.** The agent receives the top 4 chunks. It must answer only from them and cite the sections it used. When nothing matches, it says so and offers a human agent.
+   - A small built-in synonym list adds the document's word when a customer uses a different one (*yearly* becomes *annual*), and each business adds its own (see below).
+4. **Search and answer.** The agent receives the top 4 chunks. It must answer only from them and cite the sections it used. When nothing matches, it searches once more with other words, then says it doesn't know and offers a human agent.
+
+### When customers use different words
+
+Keyword search only finds words that are in the documents. If the documents say *vehicle*, a customer who writes *car*, or *gari* in Roman Urdu, finds nothing. Three things work together on this:
+
+1. **Word rules, per business.** In **Setup > Customer words** the owner writes *car, gari, automobile → vehicle*. Every search with one of those words also looks for *vehicle*: the assistant's searches and **Test a question**. Rules match word stems, so *cars* matches *car*, and short phrases match inside longer questions (*kab milega* in *mera order kab milega*). A rule pointing at a word the documents don't use yet is saved with a warning, because it can't find anything until a document uses it. Search words in Urdu script aren't supported yet: rules and searches use English and Roman Urdu letters.
+2. **The AI searches again.** The search tool's instructions tell the AI to use the words documents usually use and to add the English word for an informal or Urdu one. When a search finds nothing, the tool returns the words the documents don't use and asks for one more search with other words before the AI says it doesn't know.
+3. **Missed searches, for the owner.** Every search that finds nothing is counted (per business, by its words). The owner sees them most frequent first, clicks a word to say what the documents call it, or hides the search when the business simply doesn't offer it. A search leaves the list by itself once a rule or a new document makes it find something.
+
+| A Neel Threads customer writes | Without rules | With the demo store's rules |
+|---|---|---|
+| paise wapas kab milenge | nothing found | Returns and exchanges > Refunds |
+| naap kaise lun | nothing found | Sizes and fabric care > Size chart |
+| mera order kab milega | Orders > Changing an order (not what was asked) | Delivery and shipping > Tracking your order, Delivery times |
+
+Missed searches store the assistant's search words only, not the customer's message, and are never linked to a customer. Email addresses and long numbers in them are replaced with `***`, and they are deleted after `CHAT_RETENTION_DAYS`, like old chats. The demo store starts with five example rules (*cod*, *kab milega*, *wapas*, *paise wapas*, *naap*). The 38-question retrieval score is unchanged: AcmeCloud has no rules of its own.
+
+![Customer words: a missed search and its fix](docs/setup-words.png)
 
 ### Retrieval quality
 
@@ -715,6 +740,8 @@ All company information, people and domains (`.example`) are invented.
 | How long does delivery take to Multan? *(Fatima, Neel Threads)* | Answers from the store's delivery document, not AcmeCloud's |
 | Please refund TXN-7001 *(Fatima)* | A refund card for Rs 3,200; after Confirm it appears in Usman's console and not in Hina's |
 | Write me an essay *(Fatima)* | Refused, naming Neel Threads instead of AcmeCloud |
+| paise wapas kab milenge *(Fatima)* | Answers from the Refunds section, thanks to the demo store's word rule *paise wapas → refund* |
+| kapray kab pohanchein ge *(Fatima)* | Finds nothing. Then sign in to `/setup` as Usman: **Customer words** shows the search; click *pohanchein*, change it to *kab pohanchein*, type *delivery times*, Save, and ask again |
 
 ---
 
@@ -769,7 +796,7 @@ See [Limitations and roadmap](#limitations-and-roadmap) for what is not covered 
 ## Testing
 
 ```bash
-pytest              # 340 offline tests with a fake model: no API key or network needed
+pytest              # 364 offline tests with a fake model: no API key or network needed
 pytest -m live      # 6 tests against the real Groq model (needs GROQ_API_KEY)
 
 # The same suite on Postgres (every test drops and re-creates the tables: use an empty test database)
@@ -951,6 +978,7 @@ app/
 ├── business/
 │   ├── service.py          businesses: profiles, sign-up, link names, currency formatting
 │   ├── knowledge.py        each business's documents and its own search index
+│   ├── words.py            word rules (car, gari -> vehicle) and searches that found nothing
 │   ├── extract.py          reads the text out of uploaded PDF, Word and text files, for the preview
 │   └── team.py             adding, promoting and removing team members
 ├── api/
@@ -982,8 +1010,8 @@ app/
 │   ├── documents.py        load and clean documents
 │   ├── chunking.py         heading-aware chunking with overlap
 │   ├── bm25.py             keyword ranking
-│   ├── synonyms.py         query expansion list
-│   ├── knowledge_base.py   index and search
+│   ├── synonyms.py         built-in query expansion list, and the word rule type
+│   ├── knowledge_base.py   index and search, word rules, words the documents don't use
 │   └── evaluation.py       hit@k and MRR
 ├── tools/
 │   ├── db_tools.py         customer details, order payments, tickets
@@ -1013,7 +1041,7 @@ Current limitations:
 - **Simple rate limits.** Wrong-password lockout is per account. The per-IP limit covers sign-ups only, and lives in the server's memory, so it resets on restart and isn't shared between several servers. Behind a proxy, every request appears to come from the proxy's IP address.
 - **Guardrails are rule-based.** The input guard catches common override phrasings, not every possible one; subtler attempts rely on the agents' instructions and the output guard. Masking covers the listed number formats only. Refund-claim detection matches common phrasings and could miss unusual wording.
 - **Rate limits live in memory.** They reset when the server restarts and aren't shared between several server processes.
-- **Keyword search only.** BM25 can miss questions phrased very differently from the documents. Embedding-based or hybrid search would handle this better.
+- **Keyword search only.** BM25 finds words, not meanings. Word rules, a second search by the AI and the missed-search list cover the common cases, but someone has to add the rules; embedding-based or hybrid search would catch more on its own. Urdu script isn't searched yet (Roman Urdu is).
 - **Updates arrive by polling.** The chat page checks for support messages every 8 seconds and the staff console refreshes every 10 seconds; there are no push notifications (WebSockets) or emails yet.
 - **One approval step.** Any team member of the business can approve any of its refunds; there are no amount limits or second approvers yet.
 - **Emails are plain text.** There are no HTML templates or delivery tracking (bounces, opens) yet. Emails are sent once, in the background; a failed one is logged, not retried.
@@ -1039,6 +1067,7 @@ Planned:
 - [x] Customer data download and delete, and automatic deletion of old chats
 - [x] Account changes only when the customer asks; links that survive a second request, a reload or a cut-off mail app
 - [x] PDF and Word document upload, with a preview to check the text first
+- [x] Customer words: per-business word rules, a second search with other words, and the list of searches that found nothing
 - [ ] Shopify and WooCommerce connection, an embeddable chat box, and customer sign-in with order number plus a one-time code
 - [ ] Notifications (email or push) for staff and customers, and live takeover of a chat by staff
 - [ ] Feedback on replies and an analytics dashboard, including questions the bot couldn't answer

@@ -37,7 +37,8 @@ from app.config import get_settings
 from app.database.connection import check_db, init_db, session_scope
 from app.database.models import Customer
 from app.database.seed import (DEMO_ACCOUNTS, DEMO_PASSWORD, DEMO_STAFF, DEMO_TEAM, ensure_demo_passwords,
-                               ensure_demo_payments, ensure_demo_staff, ensure_demo_store, seed_if_empty)
+                               ensure_demo_payments, ensure_demo_staff, ensure_demo_store, ensure_demo_words,
+                               seed_if_empty)
 from app.graph.history import (current_turn_action_ids, current_turn_reply, current_turn_retrieved,
                                current_turn_sources, current_turn_tool_calls)
 from app.graph.workflow import build_support_graph
@@ -73,6 +74,8 @@ async def lifespan(app: FastAPI):
         logger.info("Added new demo payments (Sara's duplicate charge on ORD-1035)")
     if settings.demo_mode and ensure_demo_store():
         logger.info("Added the second demo business, Neel Threads: chat at /b/neel-threads")
+    if settings.demo_mode and ensure_demo_words():
+        logger.info("Added example word rules to Neel Threads (setup panel > Customer words)")
     for name in knowledge.import_pending_folders():
         logger.info("Imported the documents in %s into %s", settings.knowledge_dir, name)
     if not settings.auth_secret:
@@ -122,7 +125,7 @@ async def _clean_up_daily(checkpointer) -> None:
 app = FastAPI(
     title="Multi-Agent Customer Support System",
     description="Customer support API powered by LangGraph and Groq.",
-    version="2.4.0",
+    version="2.5.0",
     lifespan=lifespan,
 )
 

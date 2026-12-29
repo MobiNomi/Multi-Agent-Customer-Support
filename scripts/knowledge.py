@@ -41,7 +41,12 @@ def cmd_chunks(kb, args):
 
 
 def cmd_search(kb, args):
-    results = kb.search(args.query, k=args.k)
+    found = kb.lookup(args.query, k=args.k)
+    results = found.results
+    if found.words.added:
+        print("Also searched for: " + ", ".join(f"{a} (for {w})" for w, a in found.words.added))
+    if found.words.unknown:
+        print("Not in the documents: " + ", ".join(found.words.unknown))
     if not results:
         print("No results.")
     for i, r in enumerate(results, 1):

@@ -21,9 +21,10 @@ AGENT_TOOLS = {
 COMMON_RULES = (
     "Rules for every reply:\n"
     "- Company facts (prices, plans, policies, timelines, how-to steps, error codes) must come from "
-    "search_knowledge_base. Search before answering, and answer only from what it returns. If the results "
-    "don't cover the question, say you don't have that information and offer a human agent. Never fill gaps "
-    "from general knowledge.\n"
+    "search_knowledge_base. Search before answering, and answer only from what it returns. The search matches "
+    "words, so search with the words the company's documents would use; if a search finds nothing, try once "
+    "more with other words for the same thing. If the results still don't cover the question, say you don't "
+    "have that information and offer a human agent. Never fill gaps from general knowledge.\n"
     "- After each fact from the documents, cite its source in square brackets exactly as given, "
     "e.g. [Refund policy > Annual plans].\n"
     "- Customer facts (orders, payments, tickets) must come from the account tools. Every account tool "

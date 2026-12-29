@@ -1,4 +1,4 @@
-/* Setup panel: a business owner describes the business, manages help documents and the team.
+/* Setup panel: a business owner describes the business, manages help documents, customer words and the team.
    Talks to /api/v1/setup/* with the staff console's session (owners only). */
 (() => {
   "use strict";
@@ -19,9 +19,10 @@
     suBusiness: $("su-business"), suSlug: $("su-slug"), suAbout: $("su-about"), suCurrency: $("su-currency"),
     suName: $("su-name"), suEmail: $("su-email"), suPassword: $("su-password"), slugPrefix: $("slug-prefix"),
     navLinks: [...document.querySelectorAll(".setup-nav a")], navDocs: $("nav-docs"), navTeam: $("nav-team"),
+    navWords: $("nav-words"),
   };
   const state = { me: null, overview: null, docs: null, team: null, section: "overview", slugEdited: false,
-                  demoLoaded: false, editing: null, upload: null };
+                  demoLoaded: false, editing: null, upload: null, words: null, missed: null };
   const CURRENCIES = ["USD", "PKR", "EUR", "GBP", "AED", "SAR", "INR"];
   const TONE_LABELS = { friendly: "Friendly", formal: "Formal", brief: "Brief" };
 
@@ -296,6 +297,7 @@
     els.openChat.href = b.chat_path;
     setCount(els.navDocs, data.progress.documents);
     setCount(els.navTeam, data.progress.team_members);
+    setCount(els.navWords, data.progress.missed_searches);
   }
 
   function setCount(node, n) {
@@ -305,19 +307,20 @@
 
   function sectionFromHash() {
     const h = window.location.hash.replace("#", "");
-    return ["overview", "profile", "knowledge", "team"].includes(h) ? h : "overview";
+    return ["overview", "profile", "knowledge", "words", "team"].includes(h) ? h : "overview";
   }
 
-  function go(section, message) {
+  function go(section, message, tone = "done") {
     state.section = section;
     state.editing = null;
     state.upload = null;          // leaving a file preview drops the files still waiting
     for (const a of els.navLinks) a.setAttribute("aria-current", a.dataset.section === section ? "page" : "false");
     els.main.replaceChildren();
     if (section !== "overview") { const banner = confirmBanner(); if (banner) els.main.append(banner); }
-    const render = { overview: renderOverview, profile: renderProfile, knowledge: renderKnowledge, team: renderTeam }[section];
+    const render = { overview: renderOverview, profile: renderProfile, knowledge: renderKnowledge, words: renderWords,
+                     team: renderTeam }[section];
     Promise.resolve(render()).then(() => {
-      if (message) notice(els.main, message);
+      if (message) notice(els.main, message, tone);
       els.main.scrollTop = 0;
     }).catch((err) => { if (!(err instanceof SignedOut)) notice(els.main, "Couldn't load this section. Try again.", "stop"); });
   }
@@ -400,6 +403,14 @@
     list.append(share);
     frag.append(list);
 
+    if (p.missed_searches) {
+      const missed = el("p", "setup-foot setup-foot-alert",
+        `${p.missed_searches} customer search${p.missed_searches === 1 ? "" : "es"} found nothing in your documents. `);
+      const fix = el("a", null, "See which words to add");
+      fix.href = "#words";
+      missed.append(fix, ".");
+      frag.append(missed);
+    }
     const stats = el("p", "setup-foot",
       `${p.customers} customer account${p.customers === 1 ? "" : "s"} so far. Refund requests and tickets arrive in the `);
     const consoleLink = el("a", null, "support console");
@@ -540,6 +551,7 @@
     box.append(row, out);
     box.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (e.target !== box) return;        // a word fix form inside the results
       if (!q.value.trim()) { q.focus(); return; }
       go.disabled = true;
       const { ok, data, detail } = await api("/api/v1/setup/knowledge/search", { method: "POST", body: { query: q.value.trim() } })
@@ -547,12 +559,245 @@
       out.replaceChildren();
       if (!ok) { out.append(el("p", "form-error", detail || "Search failed.")); return; }
       out.append(el("p", data.results.length ? "muted" : "search-miss", data.note));
+      if (data.also_searched.length) {
+        out.append(el("p", "search-also", `Also searched for ${data.also_searched
+          .map((a) => `"${a.added}" (for ${a.word})`).join(", ")}.`));
+      }
+      if (data.unknown_words.length) {
+        out.append(wordChips(data.unknown_words, data.results.length ? "Not in your documents:" : "Your documents never use:",
+          (note, tone) => { notice(box, note, tone, { keep: true }); refreshOverview(); box.requestSubmit(); }));
+      }
       for (const r of data.results) {
         const hit = el("div", "search-hit");
         hit.append(el("p", "search-source", r.source.split(" > ").join(" › ")), el("p", "search-text", r.text));
         out.append(hit);
       }
     });
+    return box;
+  }
+
+  // ---------- customer words ----------
+
+  // Clickable words a search used that the documents don't. Clicking one opens a one-line form:
+  // "When customers say <word>, search for <the documents' word>". `onSaved(note, tone)` runs after saving.
+  function wordChips(words, label, onSaved) {
+    const wrap = el("div", "word-chips");
+    const row = el("div", "word-chip-row");
+    row.append(el("span", "preview-label", label));
+    const slot = el("div", "word-fix-slot");
+    for (const w of words) {
+      const chip = button(w, "word-chip", () => {
+        row.querySelectorAll(".word-chip").forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
+        slot.replaceChildren(wordFix(w, onSaved, () => {
+          slot.replaceChildren();
+          chip.setAttribute("aria-pressed", "false");
+          chip.focus();
+        }));
+        slot.querySelector("input[data-role=document]").focus();
+      });
+      chip.setAttribute("aria-pressed", "false");
+      chip.title = `Tell the assistant what your documents call "${w}"`;
+      row.append(chip);
+    }
+    wrap.append(row, slot);
+    return wrap;
+  }
+
+  function wordFix(word, onSaved, onCancel) {
+    const form = el("form", "word-fix");
+    form.noValidate = true;
+    const n = (state.fixCount = (state.fixCount || 0) + 1);
+    const said = input(`fix-said-${n}`, word, { max: 40 });
+    const means = input(`fix-means-${n}`, "", { max: 60, placeholder: "e.g. vehicle" });
+    means.dataset.role = "document";
+    const saidLabel = el("label", null, "When customers say");
+    saidLabel.htmlFor = said.id;
+    const meansLabel = el("label", null, "search your documents for");
+    meansLabel.htmlFor = means.id;
+    const save = button("Save", "btn-quiet btn-small", null, "submit");
+    const cancel = button("Cancel", "link-button", onCancel);
+    const err = el("p", "form-error");
+    err.hidden = true;
+    err.setAttribute("role", "alert");
+    form.append(saidLabel, said, meansLabel, means, save, cancel, err);
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!means.value.trim()) { err.textContent = "Type the word your documents use for it."; err.hidden = false; means.focus(); return; }
+      save.disabled = true;
+      const { ok, data, detail } = await api("/api/v1/setup/words", { method: "POST",
+        body: { customer_words: said.value, document_words: means.value } }).finally(() => { save.disabled = false; });
+      if (!ok) { err.textContent = detail || "Couldn't save. Try again."; err.hidden = false; return; }
+      onSaved(data.note, data.rule.in_documents ? "done" : "wait");
+    });
+    return form;
+  }
+
+  async function renderWords() {
+    const [w, m] = await Promise.all([api("/api/v1/setup/words"), api("/api/v1/setup/missed")]);
+    if (!w.ok || !m.ok) throw new Error("Couldn't load customer words");
+    state.words = w.data;
+    state.missed = m.data;
+    setCount(els.navWords, m.data.searches.length);
+    const wrap = el("div", "words");
+    wrap.append(sectionHead("Customer words",
+      `The assistant finds answers by the words in your documents, so a customer who writes "car" won't find a page that says "vehicle". Tell it which words mean the same thing.`));
+    wrap.append(missedBox(), rulesBox());
+    els.main.append(wrap);
+  }
+
+  function boxHead(title, count) {
+    const head = el("div", "words-head");
+    const h = el("h2", null, title);
+    if (count != null) h.append(" ", el("span", `count${count ? "" : " is-zero"}`, String(count)));
+    head.append(h);
+    return head;
+  }
+
+  function missedBox() {
+    const searches = state.missed.searches;
+    const box = el("section", "words-box words-missed");
+    box.setAttribute("aria-label", "Searches that found nothing");
+    box.append(boxHead("Searches that found nothing", searches.length),
+      el("p", "field-hint", `What the assistant searched for customers in the last ${state.missed.days} days that found nothing in your documents. Click a word to say what your documents call it. If your documents don't cover the question at all, add a document.`));
+    if (!searches.length) {
+      box.append(el("p", "words-empty", "Nothing here right now. When a customer's question finds nothing in your documents, it shows up here."));
+      return box;
+    }
+    const list = el("ul", "missed-list");
+    for (const m of searches) list.append(missedRow(m));
+    const hideAll = button("Hide all", "link-button", async () => {
+      if (hideAll.dataset.armed !== "1") { hideAll.dataset.armed = "1"; hideAll.textContent = "Press again to hide all"; return; }
+      const { ok, detail } = await api("/api/v1/setup/missed/dismiss-all", { method: "POST" });
+      if (!ok) { notice(box, detail || "Couldn't hide them. Try again.", "stop", { keep: true }); return; }
+      await refreshOverview();
+      go("words", "Hidden. New searches that find nothing will still show up here.");
+    });
+    const foot = el("p", "words-foot");
+    foot.append(hideAll);
+    box.append(list, foot);
+    return box;
+  }
+
+  function missedRow(m) {
+    const li = el("li", "missed-item");
+    const top = el("div", "missed-top");
+    const text = el("div", "missed-text");
+    text.append(el("p", "missed-query", `“${m.query}”`),
+      el("p", "missed-meta", `${m.times} time${m.times === 1 ? "" : "s"} · last ${ago(m.last_seen)}`));
+    const hide = button("Hide", "btn-quiet btn-small", async () => {
+      hide.disabled = true;
+      const { ok, detail } = await api(`/api/v1/setup/missed/${m.id}/dismiss`, { method: "POST" });
+      if (!ok) { hide.disabled = false; notice(li, detail || "Couldn't hide it.", "stop"); return; }
+      li.remove();
+      await refreshOverview();
+      if (!document.querySelector(".missed-item")) go("words");
+    });
+    hide.setAttribute("aria-label", `Hide “${m.query}”`);
+    top.append(text, hide);
+    li.append(top, wordChips(m.words, "Not in your documents:", async (note, tone) => {
+      await refreshOverview();
+      go("words", note, tone);
+    }));
+    return li;
+  }
+
+  function rulesBox() {
+    const { rules, built_in: builtIn, max_rules: max } = state.words;
+    const box = el("section", "words-box");
+    box.setAttribute("aria-label", "Words that mean the same");
+    box.append(boxHead("Words that mean the same", null),
+      el("p", "field-hint", `When a customer's search uses a word on the left, the assistant also looks for the word on the right. Small differences don't matter: "cars" matches "car". Up to ${max} rules.`));
+
+    const form = el("form", "word-form");
+    form.noValidate = true;
+    const said = input("wf-said", "", { max: 600, placeholder: "car, gari, automobile" });
+    const means = input("wf-means", "", { max: 60, placeholder: "vehicle" });
+    const save = button("Add", "btn-primary btn-inline", null, "submit");
+    const cancel = button("Cancel", "btn-quiet", () => reset());
+    cancel.hidden = true;
+    const row = el("div", "word-form-row");
+    const arrow = el("span", "word-arrow", "→");
+    arrow.setAttribute("aria-hidden", "true");
+    row.append(field("Customers say", said, "Separate words with commas. Short phrases work too, like kab milega."),
+      arrow, field("Your documents say", means), save, cancel);
+    form.append(row);
+    let editing = null;
+    function reset() {
+      editing = null;
+      said.value = ""; means.value = "";
+      save.textContent = "Add";
+      cancel.hidden = true;
+      form.classList.remove("is-editing");
+    }
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!said.value.trim()) { notice(form, "Type at least one word customers use.", "stop"); said.focus(); return; }
+      if (!means.value.trim()) { notice(form, "Type the word your documents use.", "stop"); means.focus(); return; }
+      save.disabled = true;
+      const path = editing ? `/api/v1/setup/words/${editing}` : "/api/v1/setup/words";
+      const { ok, data, detail } = await api(path, { method: editing ? "PUT" : "POST",
+        body: { customer_words: said.value, document_words: means.value } }).finally(() => { save.disabled = false; });
+      if (!ok) { notice(form, detail || "Couldn't save. Try again.", "stop"); return; }
+      await refreshOverview();
+      go("words", data.note, data.rule.in_documents ? "done" : "wait");
+    });
+    box.append(form);
+
+    if (!rules.length) {
+      box.append(el("p", "words-empty", "No rules yet. Add the words your customers use: nicknames, Roman Urdu, short forms like COD."));
+    } else {
+      const list = el("ul", "rule-list");
+      for (const r of rules) {
+        const li = el("li", "rule-item");
+        const words = el("p", "rule-words");
+        const arrowSmall = el("span", "word-arrow", "→");
+        arrowSmall.setAttribute("aria-hidden", "true");
+        words.append(el("span", "rule-said", r.customer_words.join(", ")), " ", arrowSmall, " ",
+          el("strong", "rule-means", r.document_words));
+        words.setAttribute("aria-label", `${r.customer_words.join(", ")} means ${r.document_words}`);
+        if (!r.in_documents) words.append(" ", el("span", "pill tone-wait", "Not in your documents yet"));
+        const meta = el("p", "rule-meta", `${r.updated_by || "Someone"} · ${ago(r.updated_at)}`);
+        const actions = el("div", "rule-actions");
+        const edit = button("Edit", "btn-quiet btn-small", () => {
+          editing = r.id;
+          said.value = r.customer_words.join(", ");
+          means.value = r.document_words;
+          save.textContent = "Save changes";
+          cancel.hidden = false;
+          form.classList.add("is-editing");
+          said.focus();
+        });
+        const del = button("Remove", "btn-quiet btn-small btn-danger", async () => {
+          if (del.dataset.armed !== "1") { del.dataset.armed = "1"; del.textContent = "Press again"; return; }
+          const { ok, detail } = await api(`/api/v1/setup/words/${r.id}`, { method: "DELETE" });
+          if (!ok) { notice(li, detail || "Couldn't remove it.", "stop"); return; }
+          await refreshOverview();
+          go("words", `Removed. Searches no longer add "${r.document_words}" for ${r.customer_words.join(", ")}.`);
+        });
+        edit.setAttribute("aria-label", `Edit the rule for ${r.document_words}`);
+        del.setAttribute("aria-label", `Remove the rule for ${r.document_words}`);
+        actions.append(edit, del);
+        const text = el("div", "rule-text");
+        text.append(words, meta);
+        li.append(text, actions);
+        list.append(li);
+      }
+      box.append(list);
+    }
+
+    const more = el("details", "built-in");
+    more.append(el("summary", null, `Built in for every business (${builtIn.length})`));
+    const ul = el("ul", "built-in-list");
+    for (const b of builtIn) {
+      const li = el("li");
+      const arrow = el("span", "word-arrow", "→");
+      arrow.setAttribute("aria-hidden", "true");
+      li.append(`${b.customer_words} `, arrow, " ", el("strong", null, b.document_words));
+      ul.append(li);
+    }
+    more.append(ul);
+    box.append(more);
     return box;
   }
 

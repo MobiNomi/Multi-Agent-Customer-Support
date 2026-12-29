@@ -12,8 +12,6 @@ from typing import List, Sequence
 
 import snowballstemmer
 
-from app.rag.synonyms import QUERY_SYNONYMS
-
 _STEMMER = snowballstemmer.stemmer("english")
 _TOKEN = re.compile(r"[a-z0-9]+")
 STOPWORDS = frozenset("""
@@ -23,16 +21,18 @@ where which who why will with would you your yours am get got
 """.split())
 
 
-def tokenize(text: str) -> List[str]:
-    """Lowercase, split into words, drop filler words, reduce words to their stem (refunded -> refund)."""
-    words = [w for w in _TOKEN.findall(text.lower()) if w not in STOPWORDS]
+def content_words(text: str) -> List[str]:
+    """Lowercase words, without filler words, as typed (not yet stemmed)."""
+    return [w for w in _TOKEN.findall(text.lower()) if w not in STOPWORDS]
+
+
+def stem(words: List[str]) -> List[str]:
     return _STEMMER.stemWords(words)
 
 
-def tokenize_query(text: str) -> List[str]:
-    """Like tokenize, plus synonyms for words customers use but the documents don't (yearly -> annual)."""
-    extra = " ".join(QUERY_SYNONYMS[w] for w in _TOKEN.findall(text.lower()) if w in QUERY_SYNONYMS)
-    return tokenize(f"{text} {extra}")
+def tokenize(text: str) -> List[str]:
+    """Lowercase, split into words, drop filler words, reduce words to their stem (refunded -> refund)."""
+    return stem(content_words(text))
 
 
 class BM25Index:

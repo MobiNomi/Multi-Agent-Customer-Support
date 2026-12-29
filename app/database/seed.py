@@ -12,8 +12,10 @@ from sqlalchemy import func
 
 from app.auth.passwords import hash_password
 from app.config import PROJECT_ROOT, get_settings
+from app.database import connection
 from app.database.connection import get_engine, init_db, session_scope
-from app.database.models import Base, Business, Customer, Order, Payment, SupportTicket, utcnow, utcnow_naive
+from app.database.models import (Base, Business, Customer, Order, Payment, SearchWord, SupportTicket, utcnow,
+                                 utcnow_naive)
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +106,25 @@ def _import_starter_documents() -> None:
             logger.warning("No starter documents for %s: %s is missing", business_id, folder)
 
 
+# Words the clothing store's customers use (often Roman Urdu) -> the words its documents use.
+DEMO_STORE_WORDS = (
+    (("cod",), "cash on delivery"),
+    (("kab milega", "kab aayega", "kab ayega", "kab tak"), "delivery times"),
+    (("wapas", "wapsi", "wapis"), "return"),
+    (("paise wapas", "paisay wapas"), "refund"),
+    (("naap",), "size chart"),
+)
+
+
+def _add_demo_words() -> None:
+    now = utcnow_naive()
+    with session_scope() as session:
+        for customer, document in DEMO_STORE_WORDS:
+            session.add(SearchWord(business_id=STORE_ID, customer_words="\n".join(customer), document_words=document,
+                                   created_at=now, updated_at=now, updated_by="starter words"))
+        session.get(Business, STORE_ID).knowledge_version += 1
+
+
 def seed_database() -> None:
     """Drop every table, recreate it and load the demo rows."""
     from app.business.knowledge import clear_cache
@@ -116,6 +137,7 @@ def seed_database() -> None:
         session.add_all(_acme_rows() + _store_rows())  # SQLAlchemy orders the INSERTs by foreign key
     clear_cache()
     _import_starter_documents()
+    _add_demo_words()
 
 
 def seed_if_empty() -> bool:
@@ -184,6 +206,20 @@ def ensure_demo_store() -> bool:
         import_folder(STORE_ID, STORE_KNOWLEDGE_DIR)
     except FileNotFoundError:
         logger.warning("Demo store documents are missing: %s", STORE_KNOWLEDGE_DIR)
+    return True
+
+
+def ensure_demo_words() -> bool:
+    """Give the demo store its example word rules when an older database gets the word-rules table (v2.5).
+    Only then: rules an owner deletes later stay deleted. Returns True if added."""
+    if "search_words" not in connection.created_tables:
+        return False
+    with session_scope() as session:
+        if session.get(Business, STORE_ID) is None:
+            return False
+        if session.query(SearchWord).filter(SearchWord.business_id == STORE_ID).first() is not None:
+            return False
+    _add_demo_words()
     return True
 
 

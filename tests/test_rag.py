@@ -3,10 +3,10 @@ from pathlib import Path
 import pytest
 
 from app import config
-from app.rag.bm25 import BM25Index, tokenize, tokenize_query
+from app.rag.bm25 import BM25Index, tokenize
 from app.rag.chunking import chunk_document, split_long, split_sections
 from app.rag.documents import Document, clean_text, load_documents, parse_frontmatter
-from app.rag.knowledge_base import KnowledgeBase, get_knowledge_base
+from app.rag.knowledge_base import KnowledgeBase, get_knowledge_base, tokenize_query
 from app.tools.knowledge_tools import search_knowledge_base
 
 

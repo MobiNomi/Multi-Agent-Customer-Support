@@ -66,11 +66,19 @@ def session_scope() -> Iterator[Session]:
         session.close()
 
 
+# Tables this process created (new database, or a new version's tables), so demo data for a new feature is
+# added once, when its table appears, and not again after an owner deletes it.
+created_tables = set()
+
+
 def init_db() -> None:
     """Create any missing tables and columns. Safe to call on every startup."""
+    from sqlalchemy import inspect
     from app.database.migrations import ensure_schema
     engine = get_engine()
+    existing = set(inspect(engine).get_table_names())
     Base.metadata.create_all(engine)
+    created_tables.update(set(Base.metadata.tables) - existing)
     ensure_schema(engine)
 
 
