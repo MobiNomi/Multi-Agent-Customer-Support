@@ -40,6 +40,22 @@ def test_router_classifies_billing(live_key):
     assert out["intent"] == "billing"
 
 
+@pytest.mark.parametrize("message, intent", [
+    ("mery kapre kab ponchen gy", "billing"),                 # Roman Urdu: when will my clothes arrive
+    ("Do you deliver to Quetta?", "billing"),
+    ("Where is my order ORD-2001?", "billing"),
+    ("I want to return the kurta I bought last week", "billing"),
+    ("Is the lawn suit fabric pure cotton?", "general"),
+])
+def test_router_sends_delivery_and_orders_to_the_orders_and_billing_desk(live_key, message, intent):
+    """The demo store's customers: everything about orders and delivery goes to one desk, product questions don't."""
+    from langchain_core.messages import HumanMessage
+    from app.database.seed import STORE_ID
+    from app.graph.router import supervisor_router_node
+    out = supervisor_router_node({"messages": [HumanMessage(content=message)], "business_id": STORE_ID})
+    assert out["intent"] == intent, out
+
+
 def test_full_billing_turn(live_key):
     from fastapi.testclient import TestClient
     from app.main import app

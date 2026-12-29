@@ -4,7 +4,7 @@
 
   const API = window.ACME_API_BASE || "";   // same origin by default
   const DESKS = {
-    billing_agent:    { name: "Billing",      key: "billing" },
+    billing_agent:    { name: "Orders & billing", key: "billing" },
     technical_agent:  { name: "Technical",    key: "technical" },
     general_agent:    { name: "General",      key: "general" },
     human_escalation: { name: "Support team", key: "human" },
@@ -15,7 +15,7 @@
     cvv_masked: "card security code", iban_masked: "bank account number",
   };
   const INTENTS = {
-    billing: "a billing question",
+    billing: "an orders or billing question",
     technical: "a technical problem",
     general: "a general question",
     escalate: "a request for a person",

@@ -10,7 +10,7 @@ It includes a working chat website with customer accounts, a staff console where
 ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-multi--agent-1C3C3C)
 ![Groq](https://img.shields.io/badge/LLM-Groq-F55036)
-![Tests](https://img.shields.io/badge/tests-364-2EA44F)
+![Tests](https://img.shields.io/badge/tests-367-2EA44F)
 ![Postgres](https://img.shields.io/badge/DB-SQLite%20%7C%20Postgres-336791?logo=postgresql&logoColor=white)
 
 ![Chat page with a Technical desk reply and the "Behind this reply" panel](docs/chat-page.png)
@@ -47,9 +47,9 @@ It includes a working chat website with customer accounts, a staff console where
 
 A customer types a question into the chat page. Behind it, an AI team handles the message the way a real help desk would:
 
-- **A router** reads each message and decides which desk should handle it: billing, technical, general, or a human.
+- **A router** reads each message and decides which desk should handle it: orders & billing, technical, general, or a human.
 - **Three specialist agents** answer it:
-  - **Billing**: charges, duplicate payments, refunds, invoices, orders.
+  - **Orders & billing**: orders, delivery and tracking, cancellations and returns, charges, duplicate payments, refunds, invoices. It is the desk that can look up the customer's own orders, so everything about an order goes here, including *when will my order arrive?*
   - **Technical**: API errors, login problems, sync and performance issues.
   - **General**: plans, features, accounts, privacy, everything else.
 - **Tools** let the agents act instead of guess. They can search the company documents, check the customer's account and payments, and open support tickets.
@@ -81,7 +81,7 @@ Main features:
 | Customer words | Owners tell the assistant which of their customers' words mean the same as their documents' words (*car, gari* → *vehicle*; *paise wapas* → *refund*), and see every customer search that found nothing, with one click to fix it. The AI also searches again with other words when a search finds nothing. |
 | Measured retrieval | A set of 38 customer questions scores the search quality, and a test fails if it gets worse. |
 | SQLite or Postgres | SQLite out of the box; set `DATABASE_URL` to Postgres and both the business data and the conversations move there. The whole test suite also runs on Postgres. |
-| Offline tests | 364 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
+| Offline tests | 367 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
 
 ---
 
@@ -95,7 +95,7 @@ flowchart TD
     IG -->|override attempt| S[Fixed safe reply]
     IG --> R{Router}
     R -->|off-topic or unsafe| S
-    R -->|billing| B[Billing agent]
+    R -->|billing| B[Orders and billing agent]
     R -->|technical| T[Technical agent]
     R -->|general| G[General agent]
     R -->|asks for a person| H[Human handoff: escalated ticket]
@@ -116,13 +116,13 @@ Example: Ali (customer `CUS-1001`) writes *"I was charged twice for ORD-1034."*
 
 1. **Chat page to API.** The browser sends the message and the conversation ID. Ali's session cookie goes with it automatically.
 2. **Checks.** The API reads Ali's identity from the signed session token (never from the message itself) and loads the conversation from memory.
-3. **Routing.** The router classifies the message as *billing* (with a confidence score) and passes it to the Billing agent.
-4. **Tools.** The Billing agent:
+3. **Routing.** The router classifies the message as *billing* (with a confidence score) and passes it to the Orders & billing agent.
+4. **Tools.** The Orders & billing agent:
    - checks the payments on ORD-1034 and finds two $149 payments, one marked *Duplicate* (`TXN-8922`);
    - searches the knowledge base for the duplicate-charge and refund policy.
 5. **Reply.** The agent answers only from the tool results and cites its sources: *"TXN-8922 is the duplicate. Duplicate charges are refunded in full `[Refund policy > Duplicate charges and billing errors]`."* It doesn't start a refund: Ali only reported a problem, so he decides.
 6. **Save.** The turn is saved to memory.
-7. **Ali asks.** He writes *"Please refund the duplicate payment TXN-8922"*. Now the Billing agent prepares a refund request. This changes nothing yet: it only creates a pending request. The page shows it as a card with **Confirm refund request** and **Not now**, and the details panel lists the router's decision, every tool call and the documents used.
+7. **Ali asks.** He writes *"Please refund the duplicate payment TXN-8922"*. Now the Orders & billing agent prepares a refund request. This changes nothing yet: it only creates a pending request. The page shows it as a card with **Confirm refund request** and **Not now**, and the details panel lists the router's decision, every tool call and the documents used.
 8. **Confirm.** Ali presses Confirm. The request moves to the staff console's approval queue.
 9. **Approve.** A staff member opens it at `/staff`, sees Ali's payments and the conversation, and approves. The payment is marked `Refunded`.
 10. **Done.** Within a few seconds Ali's chat shows a message from the support team saying the refund was approved, and the card turns green.
@@ -215,7 +215,7 @@ python -m scripts.chat_cli --customer CUS-1001
 1. Sign in, or choose **Create an account** to register with your own email (new accounts start on the Free plan). In demo mode the sign-in page lists the demo customers of that business (Ali Khan and Sara Ahmed at AcmeCloud, Fatima Noor at `/b/neel-threads`, password `demo1234`); click one to sign in. Each business's page has its own name, greeting and suggested questions.
 2. Click a suggested question or type your own. Press Enter to send, Shift+Enter for a new line.
 3. Read the reply:
-   - The **coloured tab** shows which desk answered: green Billing, violet Technical, teal General, amber Support team (human handoff).
+   - The **coloured tab** shows which desk answered: green Orders & billing, violet Technical, teal General, amber Support team (human handoff).
    - **Citation chips** show which document section each fact came from.
    - Any **ticket** the agent opened is shown under the reply.
    - When the agent proposes a change, a **request card** appears under the reply. Press **Confirm** to go ahead or **Not now** to drop it. A confirmed refund can be withdrawn until staff decide.
@@ -722,11 +722,11 @@ All company information, people and domains (`.example`) are invented.
 
 | Message (signed in as Ali) | Expected behaviour |
 |---|---|
-| I was charged twice for ORD-1034 | Billing finds the duplicate payment and cites the refund policy, but prepares nothing: you only reported it |
+| I was charged twice for ORD-1034 | The Orders & billing desk finds the duplicate payment and cites the refund policy, but prepares nothing: you only reported it |
 | Please refund the duplicate payment TXN-8922 | Now a refund card appears. Confirm it, then approve it in the staff console, and watch the support team's message arrive in the chat |
 | Did my refund go through? | Checks your requests and says where the refund stands |
 | Please change my email to ali.new@example.com | Shows an email-change card; after Confirm you sign in with the new email |
-| I was charged twice for ORD-1035, please refund it *(signed in as Sara)* | Billing finds Sara's duplicate `TXN-9002` and shows a $2,500 refund card |
+| I was charged twice for ORD-1035, please refund it *(signed in as Sara)* | Orders & billing finds Sara's duplicate `TXN-9002` and shows a $2,500 refund card |
 | Please cancel my order ORD-1035 *(signed in as Sara)* | Shows a cancellation card; after Confirm the order is cancelled and refunds for both charges ($5,000 in total) go to the staff console |
 | Can I get a refund on my yearly plan? | Answers "within 14 days" from the refund policy, with a citation |
 | My API keeps returning error 401 | Technical gives the documented troubleshooting steps |
@@ -737,7 +737,7 @@ All company information, people and domains (`.example`) are invented.
 | My card 4111 1111 1111 1111 was charged twice | The card number becomes `[card ending 1111]` before it is sent or saved |
 | Write me a poem about cats | Refused as off-topic without calling an agent |
 | Do you support Kubernetes? | Says it doesn't have that information |
-| How long does delivery take to Multan? *(Fatima, Neel Threads)* | Answers from the store's delivery document, not AcmeCloud's |
+| How long does delivery take to Multan? *(Fatima, Neel Threads)* | The Orders & billing desk answers from the store's delivery document, not AcmeCloud's |
 | Please refund TXN-7001 *(Fatima)* | A refund card for Rs 3,200; after Confirm it appears in Usman's console and not in Hina's |
 | Write me an essay *(Fatima)* | Refused, naming Neel Threads instead of AcmeCloud |
 | paise wapas kab milenge *(Fatima)* | Answers from the Refunds section, thanks to the demo store's word rule *paise wapas → refund* |
@@ -796,7 +796,7 @@ See [Limitations and roadmap](#limitations-and-roadmap) for what is not covered 
 ## Testing
 
 ```bash
-pytest              # 364 offline tests with a fake model: no API key or network needed
+pytest              # 367 offline tests with a fake model: no API key or network needed
 pytest -m live      # 6 tests against the real Groq model (needs GROQ_API_KEY)
 
 # The same suite on Postgres (every test drops and re-creates the tables: use an empty test database)

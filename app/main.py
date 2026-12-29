@@ -125,7 +125,7 @@ async def _clean_up_daily(checkpointer) -> None:
 app = FastAPI(
     title="Multi-Agent Customer Support System",
     description="Customer support API powered by LangGraph and Groq.",
-    version="2.5.0",
+    version="2.5.1",
     lifespan=lifespan,
 )
 
