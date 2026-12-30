@@ -46,10 +46,10 @@ def _with_notes(state: SupportState, kinds: List[str]) -> List[dict]:
 def output_guard(company: str = "AcmeCloud") -> OutputGuard:
     # Everything the model is told privately; replies must never repeat it. Only the fixed instructions, not
     # what the owner wrote about the business: repeating that to customers is fine.
-    from app.graph.agents import COMMON_RULES, FINAL_ANSWER_RULE, PROMPT_TEMPLATES, agent_prompt
+    from app.graph.agents import COMMON_RULES, FINAL_ANSWER_RULE, GUEST_NOTE, PROMPT_TEMPLATES, agent_prompt
     from app.graph.router import router_prompt
     return OutputGuard([agent_prompt(name, company) for name in PROMPT_TEMPLATES]
-                       + [COMMON_RULES, FINAL_ANSWER_RULE, router_prompt(company)])
+                       + [COMMON_RULES, FINAL_ANSWER_RULE, GUEST_NOTE, router_prompt(company)])
 
 
 def _has_completed_refund(customer_id: Optional[str]) -> bool:

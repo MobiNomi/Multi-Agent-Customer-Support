@@ -5,7 +5,7 @@ from app.actions import service
 from app.actions.updates import updates_for_thread
 from app.api.conversation import thread_id_for
 from app.api.schemas import ActionOut, ActionResult, SessionUpdates
-from app.auth.dependencies import get_current_customer
+from app.auth.dependencies import get_current_customer, get_current_visitor
 from app.auth.service import AuthUser
 
 router = APIRouter(prefix="/api/v1", tags=["actions"])
@@ -36,7 +36,7 @@ def cancel_action(action_id: str, user: AuthUser = Depends(get_current_customer)
 
 @router.get("/sessions/{session_id}/updates", response_model=SessionUpdates)
 def session_updates(session_id: str, after: int = Query(0, ge=0),
-                    user: AuthUser = Depends(get_current_customer)):
+                    user: AuthUser = Depends(get_current_visitor)):
     """Polled by the chat page: support messages newer than `after`, and the current state of every request."""
     thread_id = thread_id_for(user.id, session_id)
     updates = updates_for_thread(thread_id, after_id=after)

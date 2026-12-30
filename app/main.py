@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.concurrency import run_in_threadpool
@@ -27,13 +27,15 @@ from app.api import setup as setup_api
 from app.api import staff as staff_api
 from app.api.conversation import thread_id_for, thread_messages, with_actions
 from app.api.schemas import ActionOut
-from app.auth.dependencies import COOKIE_NAME, get_current_customer
+from app.auth import visitors
+from app.auth.dependencies import COOKIE_NAME, get_current_visitor
 from app.auth.ratelimit import SlidingWindowLimiter
 from app.auth.service import (AccountLocked, AuthUser, EmailTaken, LoginFailed, authenticate,
                               register_customer, validate_registration)
 from app.auth.session import start_session
 from app.business import insights, knowledge
 from app.business.service import BusinessNotFound, business_count, default_business, resolve
+from app.email.service import send as send_email
 from app.config import get_settings
 from app.database.connection import check_db, init_db, session_scope
 from app.database.models import Customer
@@ -95,6 +97,12 @@ async def lifespan(app: FastAPI):
     app.state.chat_limiter = SlidingWindowLimiter(settings.chat_messages_per_minute, 60)
     app.state.extract_limiter = SlidingWindowLimiter(40, 600)   # file uploads read per business per 10 minutes
     app.state.summary_email_limiter = SlidingWindowLimiter(3, 3600)  # "email me this summary" per owner per hour
+    # Visitors without a password (app/auth/visitors.py), per network address unless said otherwise.
+    app.state.guest_start_limiter = SlidingWindowLimiter(settings.guest_starts_per_hour, 3600)
+    app.state.guest_chat_limiter = SlidingWindowLimiter(40, 600)               # guest messages per 10 minutes
+    app.state.guest_daily_limiter = SlidingWindowLimiter(settings.guest_messages_per_day, 86400)  # per business
+    app.state.code_limiter = SlidingWindowLimiter(10, 3600)                    # "email me a code" per hour
+    app.state.code_verify_limiter = SlidingWindowLimiter(30, 3600)             # code tries per hour
     # Checkpointer = per-session conversation memory (SQLite by default, survives restarts).
     with open_checkpointer() as checkpointer:
         app.state.graph = build_support_graph(checkpointer=checkpointer)
@@ -138,7 +146,7 @@ async def _background_jobs(checkpointer) -> None:
 app = FastAPI(
     title="Multi-Agent Customer Support System",
     description="Customer support API powered by LangGraph and Groq.",
-    version="2.6.0",
+    version="2.7.0",
     lifespan=lifespan,
 )
 
@@ -192,6 +200,7 @@ class ChatRequest(BaseModel):
 class ToolUse(BaseModel):
     name: str
     args: Dict[str, Any]
+    refused: bool = Field(default=False, description="Not run: guests can't use account tools.")
 
 
 class GuardrailNote(BaseModel):
@@ -222,6 +231,8 @@ class ChatResponse(BaseModel):
     actions: List[ActionOut] = Field(default_factory=list,
                                      description="Changes this reply proposed. Each needs the customer's "
                                                  "confirmation: POST /api/v1/actions/{id}/confirm.")
+    needs_verification: bool = Field(default=False, description="A guest asked about their own order or account: "
+                                                                  "offer sign-in with the order number.")
     turn_id: Optional[int] = Field(default=None, description="Present when the reply can be rated (an answer, not "
                                                              "small talk or a refusal): POST /api/v1/feedback.")
 
@@ -291,15 +302,39 @@ class PublicBusiness(BusinessBrief):
     greeting: str
     chat_path: str
     open: bool = Field(True, description="False until the owner confirms their email: customers can't sign in yet.")
+    guest_chat: bool = Field(True, description="Visitors can ask questions without signing in.")
+    code_sign_in: bool = Field(True, description="Customers can sign in with an order number and an emailed code.")
 
 
 class Account(BaseModel):
     id: str
     name: str
-    email: str
+    email: str = Field(description="Empty for guests.")
     plan: str
     orders: List[str]
     business: Optional[BusinessBrief] = None
+    role: Literal["customer", "guest"] = Field("customer", description="guest: chatting without an account.")
+
+
+class GuestRequest(BaseModel):
+    business: Optional[str] = Field(None, max_length=60, description="The business's link name; empty for the default.")
+
+
+class CodeRequest(BaseModel):
+    business: Optional[str] = Field(None, max_length=60)
+    order_id: str = Field(..., max_length=60, examples=["ORD-2001"])
+    email: str = Field(..., max_length=254)
+
+
+class CodeStarted(BaseModel):
+    challenge: str = Field(description="Send it back with the code to POST /api/v1/auth/code/verify.")
+    note: str
+
+
+class CodeVerify(BaseModel):
+    business: Optional[str] = Field(None, max_length=60)
+    challenge: str = Field(..., max_length=100)
+    code: str = Field(..., max_length=20)
 
 
 class LoginResponse(BaseModel):
@@ -327,8 +362,9 @@ def _brief(profile) -> BusinessBrief:
 def _account(user: AuthUser) -> Account:
     from app.business.service import get_profile
     profile = get_profile(user.business_id)
-    return Account(id=user.id, name=user.name, email=user.email, plan=user.plan, orders=user.orders,
-                   business=_brief(profile) if profile else None)
+    return Account(id=user.id, name=user.name, email="" if user.is_guest else user.email, plan=user.plan,
+                   orders=user.orders, business=_brief(profile) if profile else None,
+                   role="guest" if user.is_guest else "customer")
 
 
 # ---------- pages ----------
@@ -371,8 +407,8 @@ def account_page():
 
 
 def _outbox_enabled() -> bool:
-    settings = get_settings()
-    return settings.demo_mode and settings.email_backend == "console"
+    """Demo mode only. With a real email backend it shows just the emails to test addresses (demo accounts)."""
+    return get_settings().demo_mode
 
 
 @app.get("/api/v1/dev/outbox", include_in_schema=False)
@@ -443,9 +479,11 @@ def _thread_config(customer_id: str, session_id: str) -> dict:
 # Plain `def`: FastAPI runs it in a worker thread, so the blocking graph call
 # doesn't freeze the event loop for other requests.
 @app.post("/api/v1/chat", response_model=ChatResponse)
-def chat_endpoint(request: ChatRequest, user: AuthUser = Depends(get_current_customer)):
+def chat_endpoint(request: ChatRequest, http: Request, user: AuthUser = Depends(get_current_visitor)):
     # The customer comes from the signed-in session, never from the request body.
     customer_id = user.id
+    if user.is_guest:
+        _guest_checks(user, http)
     session_id = request.session_id or uuid.uuid4().hex
     settings = get_settings()
 
@@ -479,7 +517,9 @@ def chat_endpoint(request: ChatRequest, user: AuthUser = Depends(get_current_cus
         "messages": updates + [HumanMessage(content=message)],
         "customer_id": customer_id,
         "business_id": user.business_id,
+        "guest": user.is_guest,
         # Per-turn fields start clean even though the conversation persists.
+        "needs_verification": False,
         "ticket_id": None,
         "needs_human": False,
         "resolution": None,
@@ -522,7 +562,7 @@ def chat_endpoint(request: ChatRequest, user: AuthUser = Depends(get_current_cus
     action_ids = current_turn_action_ids(messages)
     # For the owner's dashboard: how this message ended (answered, couldn't answer, handed to a person...).
     outcome = insights.outcome_of(output.get("assigned_agent"), output.get("ticket_id"), sources, tools_used,
-                                  action_ids)
+                                  action_ids, needs_verification=bool(output.get("needs_verification")))
     turn_id = insights.record_turn(
         business_id=user.business_id, customer_id=customer_id, thread_id=config["configurable"]["thread_id"],
         message_id=current_turn_reply_id(messages), desk=output.get("assigned_agent"), outcome=outcome,
@@ -541,12 +581,38 @@ def chat_endpoint(request: ChatRequest, user: AuthUser = Depends(get_current_cus
         guardrails=output.get("guardrail_notes") or [],
         message_masked=message if masked_kinds else None,
         actions=actions_by_ids(action_ids, customer_id),
+        needs_verification=bool(output.get("needs_verification")),
         turn_id=turn_id if outcome in insights.RATEABLE else None,
     )
 
 
+def _ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def _too_many(retry_after: int, text: str) -> HTTPException:
+    minutes = max(1, round(retry_after / 60))
+    return HTTPException(status_code=429, detail=text.format(wait=f"{minutes} minute{'s' if minutes != 1 else ''}"),
+                         headers={"Retry-After": str(retry_after)})
+
+
+def _guest_checks(user: AuthUser, http: Request) -> None:
+    """Guests: the owner still allows them, and the per-address and per-business daily limits."""
+    from app.business.service import get_profile
+    profile = get_profile(user.business_id)
+    if profile is None or not profile.guest_chat or not profile.is_open:
+        raise HTTPException(status_code=401, detail="This help page now asks you to sign in first.")
+    allowed, retry_after = app.state.guest_chat_limiter.hit(_ip(http))
+    if not allowed:
+        raise _too_many(retry_after, "Lots of messages from this network. Wait {wait}, or sign in with your order number.")
+    allowed, retry_after = app.state.guest_daily_limiter.hit(user.business_id)
+    if not allowed:
+        raise _too_many(retry_after, "The assistant has answered as many guest questions as it can today. "
+                                     "Sign in with your order number to keep chatting.")
+
+
 @app.post("/api/v1/feedback", response_model=FeedbackResponse)
-def rate_reply(body: FeedbackRequest, user: AuthUser = Depends(get_current_customer)):
+def rate_reply(body: FeedbackRequest, user: AuthUser = Depends(get_current_visitor)):
     """Thumbs up or down on one of your own replies (`turn_id` from the chat response). A thumbs down can
     say what went wrong; card numbers and the like in it are hidden. `rating: 0` takes the rating back."""
     try:
@@ -557,7 +623,7 @@ def rate_reply(body: FeedbackRequest, user: AuthUser = Depends(get_current_custo
 
 @app.get("/api/v1/sessions/{session_id}/messages", response_model=SessionHistory,
          response_model_exclude_none=True)
-def session_history(session_id: str, user: AuthUser = Depends(get_current_customer)):
+def session_history(session_id: str, user: AuthUser = Depends(get_current_visitor)):
     """One of the signed-in customer's conversations, to redraw the chat after a reload.
 
     Includes support messages and, under each reply that proposed a change, that request's current status.
@@ -605,7 +671,8 @@ def business_info(slug: str):
 def _public(profile) -> PublicBusiness:
     greeting = profile.greeting or f"Hi, I'm {profile.bot_name}. How can I help you today?"
     return PublicBusiness(slug=profile.slug, name=profile.name, bot_name=profile.bot_name, currency=profile.currency,
-                          greeting=greeting, chat_path=f"/b/{profile.slug}", open=profile.is_open)
+                          greeting=greeting, chat_path=f"/b/{profile.slug}", open=profile.is_open,
+                          guest_chat=profile.guest_chat, code_sign_in=profile.code_sign_in)
 
 
 CLOSED_DETAIL = "This help page isn't open yet. The business still needs to confirm its email address."
@@ -671,6 +738,67 @@ def register(body: RegisterRequest, request: Request, response: Response):
     return _start_session(response, user, token_version)
 
 
+@app.post("/api/v1/auth/guest", response_model=LoginResponse, status_code=201)
+def start_guest(body: GuestRequest, request: Request, response: Response):
+    """Chat without an account: answers from the business's documents only. Ask about your own order and
+    you're offered sign-in with the order number."""
+    business = resolve(body.business)
+    if not business.is_open:
+        raise HTTPException(status_code=403, detail=CLOSED_DETAIL)
+    if not business.guest_chat:
+        raise HTTPException(status_code=403, detail=f"{business.name} asks you to sign in before chatting.")
+    allowed, retry_after = app.state.guest_start_limiter.hit(_ip(request))
+    if not allowed:
+        raise _too_many(retry_after, "Lots of new chats from this network. Try again in {wait}, or sign in.")
+    guest = visitors.start_guest(business.id)
+    token, expires = start_session(response, guest, 0, COOKIE_NAME, minutes=visitors.GUEST_MINUTES)
+    response.status_code = 201
+    return LoginResponse(customer=_account(guest), access_token=token, expires_at=expires)
+
+
+CODE_SENT = ("If {order} belongs to an account with that email, we've sent it a 6-digit code. It can take a "
+             "minute; check spam too. The code works for 10 minutes.")
+
+
+@app.post("/api/v1/auth/code", response_model=CodeStarted, status_code=202)
+def request_code(body: CodeRequest, request: Request, background: BackgroundTasks):
+    """Step 1 of signing in with an order number: email a code to the address on that order. The answer is
+    the same whether or not the order and email match, so it can't be used to find out who ordered what."""
+    business = resolve(body.business)
+    if not business.is_open:
+        raise HTTPException(status_code=403, detail=CLOSED_DETAIL)
+    if not business.code_sign_in:
+        raise HTTPException(status_code=403, detail=f"{business.name} doesn't offer sign-in with an order number. "
+                                                    "Sign in with your password instead.")
+    try:                    # typos don't count towards the limit; real requests do
+        visitors.check_code_request(body.order_id, body.email)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    allowed, retry_after = app.state.code_limiter.hit(_ip(request))
+    if not allowed:
+        raise _too_many(retry_after, "You've asked for several codes. Try again in {wait}.")
+    started = visitors.start_code(business.id, business.name, body.order_id, body.email)
+    if started.email is not None:
+        background.add_task(send_email, started.email)   # after the answer: a match takes no longer to answer
+    return CodeStarted(challenge=started.challenge, note=CODE_SENT.format(order=visitors.normalize_order(body.order_id)))
+
+
+@app.post("/api/v1/auth/code/verify", response_model=LoginResponse)
+def verify_code(body: CodeVerify, request: Request, response: Response):
+    """Step 2: the code from the email. Signs you in as the customer who placed the order (for up to a day)."""
+    business = resolve(body.business)
+    allowed, retry_after = app.state.code_verify_limiter.hit(_ip(request))
+    if not allowed:
+        raise _too_many(retry_after, "Too many tries from this network. Try again in {wait}.")
+    try:
+        user, token_version = visitors.verify_code(business.id, body.challenge, body.code)
+    except visitors.CodeProblem as exc:
+        raise HTTPException(status_code=400, detail=exc.message, headers={"X-Code-Problem": exc.reason})
+    logger.info("Customer %s signed in with an order code", user.id)
+    token, expires = start_session(response, user, token_version, COOKIE_NAME, minutes=visitors.CODE_SESSION_MINUTES)
+    return LoginResponse(customer=_account(user), access_token=token, expires_at=expires)
+
+
 @app.get("/api/v1/auth/options", response_model=AuthOptions)
 def auth_options():
     """What the sign-in page should offer."""
@@ -688,6 +816,6 @@ def logout():
 
 
 @app.get("/api/v1/auth/me", response_model=Account)
-def me(user: AuthUser = Depends(get_current_customer)):
-    """The signed-in customer. 401 if nobody is signed in."""
+def me(user: AuthUser = Depends(get_current_visitor)):
+    """The signed-in customer, or the guest (role "guest"). 401 if nobody is signed in."""
     return _account(user)

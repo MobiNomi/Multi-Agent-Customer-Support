@@ -105,6 +105,12 @@ FALLBACK_REPLY = ("Sorry, I couldn't finish looking into that. Could you rephras
                   "or would you like me to pass it to a human agent?")
 
 
+GUEST_NOTE = ("This visitor is a guest who hasn't signed in. Answer their questions from the documents. You can't "
+              "see or change their orders, payments, refunds, requests or account: if they ask about those, tell "
+              "them to press 'Verify with your order number' below your reply, and don't ask for order numbers "
+              "or email addresses in the chat.")
+
+
 def _run_agent(agent_name: str, state: SupportState) -> dict:
     messages = state.get("messages", [])
     # After MAX_TOOL_ROUNDS rounds of tool calls, the agent must answer with what it already has.
@@ -115,8 +121,8 @@ def _run_agent(agent_name: str, state: SupportState) -> dict:
                       else model.bind_tools(tools))
 
     profile = profile_for_state(state)
-    system_text = (f"{agent_prompt(agent_name, profile.name)}\n\n{business_context(profile)}\n\n{COMMON_RULES}\n"
-                   f"Current customer ID: {state.get('customer_id', 'unknown')}.")
+    who = (GUEST_NOTE if state.get("guest") else f"Current customer ID: {state.get('customer_id', 'unknown')}.")
+    system_text = f"{agent_prompt(agent_name, profile.name)}\n\n{business_context(profile)}\n\n{COMMON_RULES}\n{who}"
     if out_of_tools:
         system_text += f"\n\n{FINAL_ANSWER_RULE}"
     response = llm.invoke([SystemMessage(content=system_text)] + history_for_llm(messages))

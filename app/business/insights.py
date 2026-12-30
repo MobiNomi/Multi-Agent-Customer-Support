@@ -7,12 +7,12 @@ Every customer message gets one ChatTurn row saying how it ended:
 - no_answer: the assistant searched the documents but had nothing to cite ("I don't have that information")
 - handoff:   the customer was passed to a person (escalation, or a ticket the assistant opened)
 - blocked:   a safety check stopped the message (off-topic, unsafe, an attempt to change the assistant)
+- verify:    a guest asked about their own order or account, or for a person: asked to sign in first
 - chat:      small talk: greetings and thanks, nothing to look up
 
 Questions = answered + action + no_answer + handoff. "Answered by the assistant" = answered + action.
 """
 import logging
-import re
 from collections import Counter
 from datetime import datetime, time, timedelta
 from typing import Dict, Iterable, List, Optional, Sequence
@@ -21,7 +21,7 @@ from app.business.service import format_money
 from app.database.connection import session_scope
 from app.database.models import (Business, ChatTurn, Customer, GuardrailEvent, PendingAction,
                                  ReplyFeedback, utcnow_naive)
-from app.email.service import Email
+from app.email.service import Email, can_receive  # noqa: F401 - used by the setup API
 
 logger = logging.getLogger(__name__)
 
@@ -45,10 +45,12 @@ class NotFound(LookupError):
 # ---------- recording ----------
 
 def outcome_of(desk: Optional[str], ticket_id: Optional[str], sources: Sequence[str], tools_used: Sequence[dict],
-               action_ids: Sequence[str]) -> str:
+               action_ids: Sequence[str], needs_verification: bool = False) -> str:
     """How one turn ended, from what the graph did (see the module docstring)."""
     if desk == "guardrail":
         return "blocked"
+    if needs_verification:
+        return "verify"
     if desk == "human_escalation" or ticket_id:
         return "handoff"
     if action_ids:
@@ -141,7 +143,8 @@ def _counts(rows) -> dict:
     questions = sum(out[o] for o in QUESTION_OUTCOMES)
     answered = out["answered"] + out["action"]
     return {"questions": questions, "answered": answered, "no_answer": out["no_answer"], "handoff": out["handoff"],
-            "blocked": out["blocked"], "small_talk": out["chat"], "answered_share": _share(answered, questions)}
+            "blocked": out["blocked"], "small_talk": out["chat"], "asked_to_verify": out["verify"],
+            "answered_share": _share(answered, questions)}
 
 
 def summary(business_id: str, days: int = 7, tz_minutes: int = 0, now: Optional[datetime] = None) -> dict:
@@ -183,7 +186,8 @@ def summary(business_id: str, days: int = 7, tz_minutes: int = 0, now: Optional[
         **_counts(now_rows),
         "previous": _counts(before),
         "chats": len({t.thread_id for t in now_rows if t.thread_id}),
-        "customers": len({t.customer_id for t in now_rows if t.customer_id}),
+        "customers": len({t.customer_id for t in now_rows if t.customer_id and not t.customer_id.startswith("GST-")}),
+        "guests": len({t.customer_id for t in now_rows if t.customer_id and t.customer_id.startswith("GST-")}),
         "typical_reply_seconds": round(durations[len(durations) // 2] / 1000, 1) if durations else None,
         "ratings": {"helpful": ratings[1], "not_helpful": ratings[-1]},
         "per_day": [{"date": d.isoformat(), "answered": c["answered"] + c["action"], "no_answer": c["no_answer"],
@@ -261,14 +265,6 @@ def set_weekly_email(business_id: str, on: bool) -> None:
 
 
 # ---------- the weekly email ----------
-
-# Addresses that can't receive mail (RFC 2606/6761): the demo accounts use them. Never sent to.
-_RESERVED = re.compile(r"@(?:[^@]+\.)?(?:example\.(?:com|net|org)|example|invalid|test|localhost)$", re.I)
-
-
-def can_receive(address: str) -> bool:
-    return bool(address) and not _RESERVED.search(address.strip())
-
 
 def _pct(x: Optional[float]) -> str:
     return f"{round(x * 100)}%" if x is not None else "-"

@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.database.connection import session_scope
-from app.database.models import AccountLink, Business, EmailLog
+from app.database.models import AccountLink, Business, Customer, EmailLog
 from app.main import app
 from tests.helpers import ALI, DEMO_PASSWORD
 
@@ -332,14 +332,19 @@ def test_smtp_backend_sends_and_never_stores_the_text(monkeypatch):
                        "SMTP_PASSWORD": "secret", "SMTP_FROM": "Support <help@example.com>"}.items():
         monkeypatch.setenv(key, value)
     config.get_settings.cache_clear()
-    status = service.send(service.Email(to="ali@example.com", subject="Hello", text="secret link", kind="test",
+    status = service.send(service.Email(to="ali@shop.pk", subject="Hello", text="secret link", kind="test",
                                         sender_name="Neel Threads"))
     assert status == "sent"
     assert sent == [("connect", "smtp.example.com", 587), ("starttls",), ("login", "mailer"),
-                    ("send", "ali@example.com", "Hello", "Neel Threads <help@example.com>")]
+                    ("send", "ali@shop.pk", "Hello", "Neel Threads <help@example.com>")]
     with session_scope() as s:
         row = s.query(EmailLog).one()
         assert row.status == "sent" and row.body is None
+    # Test addresses (the demo accounts, guests) are never handed to the mail server: they would bounce.
+    for address in ("ali@example.com", "gst-1@guest.invalid"):
+        assert service.send(service.Email(to=address, subject="Code", text="123456", kind="test")) == "logged"
+    assert len(sent) == 4
+    assert [m["to"] for m in service.outbox()] == ["gst-1@guest.invalid", "ali@example.com"]   # never the real one
 
 
 def test_a_failing_mail_server_doesnt_break_the_request(anon, monkeypatch):
@@ -353,7 +358,9 @@ def test_a_failing_mail_server_doesnt_break_the_request(anon, monkeypatch):
     monkeypatch.setenv("EMAIL_BACKEND", "smtp")
     monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
     config.get_settings.cache_clear()
-    assert forgot(anon, ALI).status_code == 202
+    with session_scope() as s:            # a real-looking address: test addresses are never sent at all
+        s.query(Customer).filter(Customer.email == ALI).update({Customer.email: "ali@shop.pk"})
+    assert forgot(anon, "ali@shop.pk").status_code == 202
     with session_scope() as s:
         row = s.query(EmailLog).one()
         assert row.status == "failed" and "connection refused" in row.error

@@ -69,6 +69,8 @@ class Settings:
     registrations_per_hour: int
     guardrails_enabled: bool
     chat_messages_per_minute: int
+    guest_messages_per_day: int          # per business: what guests (no account) may ask in a day
+    guest_starts_per_hour: int           # per network address: new guest chats
     max_tickets_per_hour: int
     action_confirm_minutes: int
     chat_retention_days: int
@@ -128,6 +130,8 @@ def get_settings() -> Settings:
         registrations_per_hour=int(os.getenv("REGISTRATIONS_PER_HOUR", "5")),
         guardrails_enabled=_bool(os.getenv("GUARDRAILS_ENABLED"), True),
         chat_messages_per_minute=int(os.getenv("CHAT_MESSAGES_PER_MINUTE", "10")),
+        guest_messages_per_day=int(os.getenv("GUEST_MESSAGES_PER_DAY", "500")),
+        guest_starts_per_hour=int(os.getenv("GUEST_STARTS_PER_HOUR", "20")),
         max_tickets_per_hour=int(os.getenv("MAX_TICKETS_PER_HOUR", "3")),
         action_confirm_minutes=int(os.getenv("ACTION_CONFIRM_MINUTES", "30")),
         chat_retention_days=max(0, int(os.getenv("CHAT_RETENTION_DAYS", "180"))),

@@ -31,6 +31,15 @@ INJECTED_ARGS = ("customer_id", "thread_id", "business_id")
 TOOL_INJECTIONS = {name: [a for a in INJECTED_ARGS if a in inspect.signature(t.func).parameters]
                    for name, t in TOOL_REGISTRY.items()}
 CUSTOMER_SCOPED = {name for name, args in TOOL_INJECTIONS.items() if "customer_id" in args}
+# Guests (no account) may only search the documents. Everything else reads or changes an account.
+GUEST_TOOLS = {"search_knowledge_base"}
+GUEST_BLOCKED = {"error": "not_signed_in",
+                 "note": "This visitor is a guest, not signed in, so you can't see or change their orders, payments, "
+                         "refunds, requests or account, or open a ticket for them. Answer what you can from the "
+                         "documents, and tell them to press 'Verify with your order number' below your reply. "
+                         "Don't ask for their order number or email in the chat."}
+GUEST_HANDOFF = ("I can pass you to our team once I know which order this is about. Press **Verify with your "
+                 "order number** below: we'll email you a code, and then I can look into it or hand it to a person.")
 
 
 def _call_key(name: str, args: dict) -> str:
@@ -74,12 +83,14 @@ def tool_execution_node(state: SupportState, config: RunnableConfig = None) -> d
     seen = {_call_key(c["name"], _clean_args(c.get("args")))
             for m in messages[start:-1] for c in (getattr(m, "tool_calls", None) or [])}
 
-    results, ticket_id, guard_kinds = [], None, []
+    results, ticket_id, guard_kinds, needs_verification = [], None, [], False
     for call in calls:
         name = call["name"]
         args = _clean_args(call.get("args"))
         key = _call_key(name, args)
-        if name not in allowed:
+        if state.get("guest") and name not in GUEST_TOOLS:
+            result, needs_verification = GUEST_BLOCKED, True        # enforced here, not left to the prompt
+        elif name not in allowed:
             result = {"error": f"Tool '{name}' is not available to {agent}."}
         elif key in seen:
             result = {"note": "You already made this exact call while answering this message. "
@@ -114,6 +125,8 @@ def tool_execution_node(state: SupportState, config: RunnableConfig = None) -> d
     update: dict = {"messages": results}
     if ticket_id:
         update["ticket_id"] = ticket_id
+    if needs_verification:
+        update["needs_verification"] = True
     if guard_kinds:
         record(guard_kinds, state.get("customer_id"), _thread(config))
         update["guardrail_notes"] = _with_notes(state, guard_kinds)
@@ -121,7 +134,11 @@ def tool_execution_node(state: SupportState, config: RunnableConfig = None) -> d
 
 
 def human_escalation_node(state: SupportState, config: RunnableConfig = None) -> dict:
-    """Open an escalated ticket and tell the customer a human will take over."""
+    """Open an escalated ticket and tell the customer a human will take over. A guest is asked to verify
+    first: a ticket needs a customer the team can answer."""
+    if state.get("guest"):
+        return {"messages": [AIMessage(content=GUEST_HANDOFF)], "assigned_agent": "human_escalation",
+                "needs_verification": True, "resolution": "Guest asked for a person; asked to verify first."}
     category = {"billing": "Billing", "technical": "Technical"}.get(state.get("intent") or "", "General")
     if get_settings().guardrails_enabled:
         recent = recent_tickets(state["customer_id"], within_minutes=60)

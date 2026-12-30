@@ -47,6 +47,17 @@ def get_current_customer(request: Request,
 get_current_user = get_current_customer
 
 
+def get_current_visitor(request: Request,
+                        credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer)) -> AuthUser:
+    """A signed-in customer or a guest (app/auth/visitors.py): for the chat itself. Pages that touch an
+    account (actions, password, my data) keep using get_current_customer, so guests get 403 there."""
+    user = _user(credentials.credentials if credentials else request.cookies.get(COOKIE_NAME))
+    if user.role not in ("customer", "guest"):
+        raise HTTPException(status_code=403, detail="Staff accounts can't use the customer chat. "
+                                                    "Open the staff console at /staff.")
+    return user
+
+
 def get_current_staff(request: Request,
                       credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer)) -> AuthUser:
     """The signed-in staff member (support agent or owner). Customers get 403."""

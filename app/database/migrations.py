@@ -40,10 +40,12 @@ NEW_COLUMNS = {
         "business_id": "VARCHAR",
     },
     **{table: {"business_id": "VARCHAR"} for table in CUSTOMER_OWNED if table != "tickets"},
-    "businesses": {                      # owner email confirmation (v2.1), weekly summary email (v2.6)
+    "businesses": {                      # owner email confirmation (v2.1), weekly summary email (v2.6), visitor sign-in (v2.7)
         "verified_at": "TIMESTAMP",
         "weekly_email": "BOOLEAN NOT NULL DEFAULT TRUE",
         "weekly_email_at": "TIMESTAMP",
+        "guest_chat": "BOOLEAN NOT NULL DEFAULT TRUE",       # v2.7
+        "code_sign_in": "BOOLEAN NOT NULL DEFAULT TRUE",
     },
 }
 CUSTOMER_COLUMNS = NEW_COLUMNS["customers"]

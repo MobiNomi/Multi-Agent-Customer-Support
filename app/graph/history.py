@@ -133,12 +133,16 @@ def current_turn_sources(messages: List[AnyMessage], tool_name: str = "search_kn
 
 
 def current_turn_tool_calls(messages: List[AnyMessage]) -> List[dict]:
-    """Tool calls the agents made while answering the latest message, in order."""
+    """Tool calls the agents made while answering the latest message, in order. A call the executor refused
+    because the visitor is a guest gets "refused": true."""
     idx = last_human_index(messages)
+    turn = messages[(idx or 0):]
+    refused = {m.tool_call_id for m in turn if isinstance(m, ToolMessage) and '"error": "not_signed_in"' in str(m.content)}
     calls: List[dict] = []
-    for msg in messages[(idx or 0):]:
+    for msg in turn:
         if isinstance(msg, AIMessage):
-            calls.extend({"name": c["name"], "args": c.get("args") or {}} for c in msg.tool_calls)
+            calls.extend({"name": c["name"], "args": c.get("args") or {}, **({"refused": True} if c.get("id") in refused else {})}
+                         for c in msg.tool_calls)
     return calls
 
 

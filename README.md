@@ -10,7 +10,7 @@ It includes a working chat website with customer accounts, a staff console where
 ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-multi--agent-1C3C3C)
 ![Groq](https://img.shields.io/badge/LLM-Groq-F55036)
-![Tests](https://img.shields.io/badge/tests-380-2EA44F)
+![Tests](https://img.shields.io/badge/tests-397-2EA44F)
 ![Postgres](https://img.shields.io/badge/DB-SQLite%20%7C%20Postgres-336791?logo=postgresql&logoColor=white)
 
 ![Chat page with a Technical desk reply and the "Behind this reply" panel](docs/chat-page.png)
@@ -58,6 +58,7 @@ A customer types a question into the chat page. Behind it, an AI team handles th
 - **Human handoff**: when a customer asks for a person or is very upset, the system opens an escalated ticket and tells them their ticket number.
 - **Many businesses, one system**: each business has its own help page at `/b/<link-name>`, and its customers, documents, requests and team are never visible to any other business.
 - **Setup panel** at `/setup`: a business owner signs up, describes the business and how the assistant should talk, adds help documents (typed, pasted or uploaded), tests what the assistant would find for a question, teaches it the words customers use (*gari* means *vehicle*), sees which customer searches found nothing, and adds support agents.
+- **No account needed to ask.** Visitors press **Ask a question** and get answers from the documents. To ask about their own order they **verify with the order number**: a 6-digit code goes to the email on that order, and they're signed in without a password. Customers with a password can still use it.
 - **Owner dashboard** in the setup panel: how many questions the assistant answered, couldn't answer or handed to a person, customers' thumbs up and down, refunds and safety checks, the replies that need fixing (with the whole chat one click away), and a weekly summary by email.
 
 Main features:
@@ -80,10 +81,11 @@ Main features:
 | Chat website | Desk tabs on each reply, citation chips, ticket numbers, and a panel that shows exactly how each reply was produced. |
 | Loop protection | Agents get a limited number of tool rounds per message and can't repeat identical calls. |
 | Customer words | Owners tell the assistant which of their customers' words mean the same as their documents' words (*car, gari* → *vehicle*; *paise wapas* → *refund*), and see every customer search that found nothing, with one click to fix it. The AI also searches again with other words when a search finds nothing. |
+| Sign-in for shoppers | Guests chat without an account, from the documents only: every account tool is refused in code, not by the prompt. Customers sign in with an order number and a 6-digit emailed code (10 minutes, 5 tries, at most 3 an hour, stored as a keyed hash). The answer never reveals whether an order and email matched. |
 | Owner dashboard | Every customer message is recorded with how it ended (answered, couldn't answer, handed to a person, blocked). Owners see the share answered by the assistant against the period before, questions per day, ratings, refunds and safety checks, and a list of replies to fix with the chat behind each. A weekly summary email goes to the owners. |
 | Measured retrieval | A set of 38 customer questions scores the search quality, and a test fails if it gets worse. |
 | SQLite or Postgres | SQLite out of the box; set `DATABASE_URL` to Postgres and both the business data and the conversations move there. The whole test suite also runs on Postgres. |
-| Offline tests | 380 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
+| Offline tests | 397 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
 
 ---
 
@@ -214,7 +216,12 @@ python -m scripts.chat_cli --customer CUS-1001
 
 ## Using the chat page
 
-1. Sign in, or choose **Create an account** to register with your own email (new accounts start on the Free plan). In demo mode the sign-in page lists the demo customers of that business (Ali Khan and Sara Ahmed at AcmeCloud, Fatima Noor at `/b/neel-threads`, password `demo1234`); click one to sign in. Each business's page has its own name, greeting and suggested questions.
+1. Choose how to start:
+   - **Ask a question**: chat straight away as a guest, no account needed. Answers come from the business's documents. Ask about your own order and you're offered **Verify with your order number** right under the reply.
+   - **Order number**: type an order number and the email you ordered with, and you get a 6-digit code by email. Type it and you're signed in, without a password. In demo mode the code is in the test inbox at `/dev/outbox` (try `ORD-2001` with `fatima@example.com` at `/b/neel-threads`).
+   - **Password**: sign in with your email and password, or **Create an account** (new accounts start on the Free plan). In demo mode the sign-in page lists the demo customers of that business (Ali Khan and Sara Ahmed at AcmeCloud, Fatima Noor at `/b/neel-threads`, password `demo1234`); click one to sign in.
+
+   Each business's page has its own name, greeting and suggested questions, and the owner chooses which of the first two ways it offers.
 2. Click a suggested question or type your own. Press Enter to send, Shift+Enter for a new line.
 3. Read the reply:
    - The **coloured tab** shows which desk answered: green Orders & billing, violet Technical, teal General, amber Support team (human handoff).
@@ -360,7 +367,7 @@ Open http://127.0.0.1:8000/setup. In demo mode, sign in as either owner (passwor
 |---|---|
 | **Overview** | A checklist: describe the business, add documents, invite the team, and the help page link to copy and share. It says when replies need looking at. |
 | **Dashboard** | How the assistant is doing, for the last 7, 30 or 90 days. See [The dashboard](#the-dashboard). |
-| **Business profile** | Business name, the assistant's name, what you sell, tone (friendly, formal or brief), greeting, support email, currency. The assistant uses changes from the next message. |
+| **Business profile** | Business name, the assistant's name, what you sell, tone (friendly, formal or brief), greeting, support email, currency. The assistant uses changes from the next message. **How customers start chatting**: turn guest chat and sign-in with an order number on or off (password sign-in always works). |
 | **Help documents** | Add a document (typed or pasted), or upload **PDF, Word (.docx)**, `.md` or `.txt` files (several at once); edit and delete them. PDF and Word files open in a preview first, so the owner checks the text before adding it (see [Uploading PDF and Word files](#uploading-pdf-and-word-files)). Each shows its word count, who last changed it and when, and a warning once it's 90 days old. **Test a question** shows which sections the assistant would read for a customer's question, without calling the AI, so owners can find gaps before customers do. It also shows the words it added and the question's words the documents never use, each with a fix button. |
 | **Customer words** | Word rules (*when customers say car, gari or automobile, also search for vehicle*), and the searches customers' questions led to that found nothing in the documents. Click a word in a missed search to add a rule; the search leaves the list once it finds something. The menu shows how many are waiting. See [When customers use different words](#when-customers-use-different-words). |
 | **Team** | Invite a support agent or owner by email, change roles, remove or restore access. A removed member is signed out at once. An owner can't remove or demote themselves, and every business keeps at least one active owner. |
@@ -415,6 +422,36 @@ Everything people need to look after their own account, without anyone running s
 | Owners | **Invite a team member** by name and email. The person gets a link to choose their own password and join; the owner also sees the link, to send it on WhatsApp if the email doesn't arrive. Pending invites can be re-sent or cancelled |
 
 All of it happens on one page, `/account`, which reads what to do from the link.
+
+### Guests and sign-in with an order number
+
+![A guest asks about an order and is offered to verify](docs/guest-verify.png)
+
+**Guests.** **Ask a question** starts a chat without an account. A guest is stored as a customer of the business with role `guest`, the name "Guest", no password and a made-up `...@guest.invalid` address that can never receive mail.
+
+- **Documents only, enforced in code.** For a guest, the tool executor refuses every tool except the document search: orders, payments, refunds, requests, email changes and tickets. That holds whatever the model asks for. A refused call tells the model what to say, marks the reply `needs_verification`, and the chat shows the verify card. The details panel says the account wasn't looked at.
+- **Handoffs wait for verification.** Asking for a person as a guest doesn't open a ticket, because the team needs a customer to answer. It asks the guest to verify first.
+- **What guests can use.** Guests can rate replies. Account pages (password, my data, requests) return 403.
+- **Limits.** A guest pass lasts as long as a normal session. There are also limits per network address: `GUEST_STARTS_PER_HOUR` new guest chats (default 20) and 40 guest messages per 10 minutes. Each business has a daily cap of `GUEST_MESSAGES_PER_DAY` guest questions (default 500), so nobody can run up the AI bill.
+- **Owners.** If an owner turns guest chat off, open guest chats end at their next message. Guests appear on the dashboard as "Guests", separate from customers. Guests whose chats are gone are deleted by the daily clean-up.
+
+**Order number + code.**
+
+1. The visitor types an order number and an email.
+2. If the order belongs to an active customer of this business with that email, a 6-digit code goes to that address, from the business's name.
+3. Typing the code signs them in as that customer, for at most a day. If a guest verified from a reply, the question that needed the account is asked again by itself.
+
+| Rule | Why |
+|---|---|
+| The answer is the same whether or not the order and email matched, and the email is sent after the answer | Nobody can use the form to find out who ordered what |
+| A mismatch gets a "decoy" challenge with no code, which fails like a wrong code | A wrong-code message doesn't confirm anything either |
+| A code works for 10 minutes and allows 5 tries | Guessing 6 digits in 5 tries is a 1 in 200,000 chance |
+| At most 3 codes per customer per hour (more requests quietly get decoys), 10 code requests and 30 tries per network address per hour | Stops guessing at scale and email flooding |
+| Stored only as an HMAC of the code and its challenge, keyed with `AUTH_SECRET` | A database leak doesn't reveal codes |
+| Using a code cancels the customer's other codes and confirms their email address | Old emails stop working; the code proved the address |
+| Codes are deleted after a day | Nothing to keep |
+
+Typos (an order number like `!!`, a malformed email) are refused before they count towards the limits. Emails to test addresses (`example.com`, `.example`, `.invalid`, `.test`) are never handed to an email provider, because they would bounce. In demo mode they can be read at `/dev/outbox`, even with Gmail or Resend set up, so the demo customers can sign in with a code.
 
 ### How the links are kept safe
 
@@ -512,7 +549,10 @@ A `conversations` table records which chats exist, whose they are and when they 
 | `POST` | `/api/v1/auth/register` | No | Create an account (Free plan) and sign in |
 | `POST` | `/api/v1/auth/login` | No | Sign in; sets the session cookie and returns the token |
 | `POST` | `/api/v1/auth/logout` | No | Sign out (clears the cookie) |
-| `GET` | `/api/v1/auth/me` | Yes | The signed-in customer |
+| `GET` | `/api/v1/auth/me` | Yes | The signed-in customer, or the guest (`role: "guest"`) |
+| `POST` | `/api/v1/auth/guest` | No | Chat as a guest (documents only): `{"business": "neel-threads"}` |
+| `POST` | `/api/v1/auth/code` | No | Email a sign-in code for `{"business", "order_id", "email"}`. Always answers 202 with a `challenge`, match or not |
+| `POST` | `/api/v1/auth/code/verify` | No | `{"business", "challenge", "code"}`: signs in as the order's customer (400 with `X-Code-Problem`: wrong, tries, expired, used) |
 | `POST` | `/api/v1/chat` | Yes | Send a message and get the reply (with any proposed `actions`) |
 | `GET` | `/api/v1/sessions/{session_id}/messages` | Yes | One of your conversations, with support messages and the current status of each request |
 | `GET` | `/api/v1/sessions/{session_id}/updates?after={id}` | Yes | New support messages since `after`, and every request's status (polled by the chat page) |
@@ -778,6 +818,8 @@ All company information, people and domains (`.example`) are invented.
 | Please refund TXN-7001 *(Fatima)* | A refund card for Rs 3,200; after Confirm it appears in Usman's console and not in Hina's |
 | Write me an essay *(Fatima)* | Refused, naming Neel Threads instead of AcmeCloud |
 | paise wapas kab milenge *(Fatima)* | Answers from the Refunds section, thanks to the demo store's word rule *paise wapas → refund* |
+| At `/b/neel-threads`, press **Ask a question**, then ask "Where is my order ORD-2001?" | As a guest it can't look, and offers **Verify with your order number**. Type `ORD-2001` and `fatima@example.com`, take the code from `/dev/outbox`, and the question is answered as Fatima |
+| As a guest: "I want to talk to a person" | No ticket: it asks you to verify first, so the team has a customer to answer |
 | Rate a reply with the thumbs under it *(Fatima)*, then sign in to `/setup` as Usman | **Dashboard** counts it; a thumbs-down with a note appears under **Replies to look at**, with **Open chat** |
 | kapray kab pohanchein ge *(Fatima)* | Finds nothing. Then sign in to `/setup` as Usman: **Customer words** shows the search; click *pohanchein*, change it to *kab pohanchein*, type *delivery times*, Save, and ask again |
 
@@ -834,7 +876,7 @@ See [Limitations and roadmap](#limitations-and-roadmap) for what is not covered 
 ## Testing
 
 ```bash
-pytest              # 380 offline tests with a fake model: no API key or network needed
+pytest              # 397 offline tests with a fake model: no API key or network needed
 pytest -m live      # 6 tests against the real Groq model (needs GROQ_API_KEY)
 
 # The same suite on Postgres (every test drops and re-creates the tables: use an empty test database)
@@ -852,6 +894,8 @@ TEST_DATABASE_URL=postgresql://postgres@localhost:5432/support_test pytest
 | `test_actions.py` | Proposals, confirm, cancel, expiry, staff approve and reject, double approvals, email change, order cancellation, ticket replies, staff vs customer access, database upgrade |
 | `test_businesses.py` | Two businesses kept apart (sign-in, search, prompts, refusals, staff queues, currency), setup panel access, profile, documents, team rules, business sign-up, upgrading a single-business database |
 | `test_postgres.py` | Conversation memory in Postgres (runs only with `TEST_DATABASE_URL`) |
+| `test_visitors.py` | Guests (documents only, account tools refused in code, no tickets, limits, owner switch, clean-up) and order-number sign-in (no enumeration, decoys, 5 tries, expiry, 3 codes an hour, other help pages, cancelling the rest) |
+| `test_dashboard.py` | Reply outcomes, ratings, the numbers and periods, replies to look at, the chat viewer, the weekly email, privacy |
 | `test_accounts.py` | Forgot and reset password, change password, owner email confirmation, team invites, link expiry and reuse, asking twice, "Email me a new link", button emails, no account enumeration, rate limits, SMTP sending, the test outbox |
 | `test_consent.py` | Refunds, cancellations and email changes prepared only when the customer asked |
 | `test_privacy.py` | Download my data, delete my account, automatic deletion of old chats, the owner scripts |
@@ -903,6 +947,8 @@ All settings are read from environment variables or `.env` (see [`.env.example`]
 | `COOKIE_SECURE` | `false` | Send the session cookie over HTTPS only (set `true` in production) |
 | `GUARDRAILS_ENABLED` | `true` | Turn the guardrails on or off |
 | `CHAT_MESSAGES_PER_MINUTE` | `10` | Messages one customer may send per minute |
+| `GUEST_MESSAGES_PER_DAY` | `500` | Questions guests (no account) may ask one business per day |
+| `GUEST_STARTS_PER_HOUR` | `20` | New guest chats per network address per hour |
 | `MAX_TICKETS_PER_HOUR` | `3` | New tickets one customer can cause per hour |
 | `ACTION_CONFIRM_MINUTES` | `30` | How long a proposed change waits for the customer's Confirm before it expires |
 | `CHAT_RETENTION_DAYS` | `180` | Chats are deleted this many days after their last message (checked at start and daily); `0` keeps them |
@@ -1077,7 +1123,8 @@ Dockerfile, docker-compose.yml, docker-compose.postgres.yml
 Current limitations:
 
 - **Customer emails aren't confirmed.** Business owners confirm their email, but a customer signing up in the chat could use an address that isn't theirs. Order number plus a one-time code (planned) will fix this for shops.
-- **Simple rate limits.** Wrong-password lockout is per account. The per-IP limit covers sign-ups only, and lives in the server's memory, so it resets on restart and isn't shared between several servers. Behind a proxy, every request appears to come from the proxy's IP address.
+- **Simple rate limits.** Wrong-password lockout is per account. Per-network-address limits (sign-ups, guest chats, sign-in codes) live in the server's memory, so they reset on restart and aren't shared between several servers. Behind a proxy or a hosting platform, every request appears to come from the proxy's address unless uvicorn is started with `--proxy-headers --forwarded-allow-ips="*"` (only when the proxy is the only way in).
+- **Sign-in codes go by email only.** SMS or WhatsApp codes need a paid provider; many shoppers in Pakistan would prefer them.
 - **Guardrails are rule-based.** The input guard catches common override phrasings, not every possible one; subtler attempts rely on the agents' instructions and the output guard. Masking covers the listed number formats only. Refund-claim detection matches common phrasings and could miss unusual wording.
 - **Rate limits live in memory.** They reset when the server restarts and aren't shared between several server processes.
 - **Keyword search only.** BM25 finds words, not meanings. Word rules, a second search by the AI and the missed-search list cover the common cases, but someone has to add the rules; embedding-based or hybrid search would catch more on its own. Urdu script isn't searched yet (Roman Urdu is).
@@ -1108,7 +1155,10 @@ Planned:
 - [x] Account changes only when the customer asks; links that survive a second request, a reload or a cut-off mail app
 - [x] PDF and Word document upload, with a preview to check the text first
 - [x] Customer words: per-business word rules, a second search with other words, and the list of searches that found nothing
-- [ ] Shopify and WooCommerce connection, an embeddable chat box, and customer sign-in with order number plus a one-time code
+- [x] Guest chat, and customer sign-in with an order number plus a one-time code by email
+- [ ] An embeddable chat box for the business's own website
+- [ ] Sign-in codes by SMS or WhatsApp (needs a paid provider)
+- [ ] Shopify and WooCommerce connection
 - [ ] Notifications (email or push) for staff and customers, and live takeover of a chat by staff
 - [x] Owner dashboard: reply outcomes, ratings, questions the bot couldn't answer, weekly summary email
 - [ ] Streaming replies

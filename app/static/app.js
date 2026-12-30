@@ -45,12 +45,19 @@
     signupError: $("signup-error"), signupSubmit: $("signup-submit"),
     newChat: $("new-chat"), toggle: $("toggle-panel"), closePanel: $("close-panel"),
     panelBody: $("panel-body"),
+    loginTitle: $("login-title"), loginLead: $("login-lead"), guestStart: $("guest-start"), guestButton: $("guest-button"),
+    guestError: $("guest-error"), orLine: $("or-line"), signinTabs: $("signin-tabs"), tabCode: $("tab-code"),
+    tabPassword: $("tab-password"), codePanel: $("code-panel"), passwordPanel: $("password-panel"),
+    signedInLabel: $("signed-in-label"), accountLink: $("account-link"), guestBar: $("guest-bar"),
+    guestVerify: $("guest-verify"),
   };
   const state = {
     account: null, customerId: null, sessionId: null, busy: false, demoLoaded: false, optionsLoaded: false,
     lastUpdateId: 0, seenUpdates: new Set(), cards: new Map(), pollTimer: null, polling: false,
-    business: null,   // { slug, name, bot_name, greeting, currency, chat_path } from /api/v1/businesses/...
+    business: null,   // { slug, name, bot_name, greeting, currency, chat_path, guest_chat, code_sign_in }
+    demo: false,      // demo mode (the demo accounts loaded): codes can be read at /dev/outbox
   };
+  const isGuest = () => Boolean(state.account && state.account.role === "guest");
   const pathMatch = window.location.pathname.match(/^\/b\/([a-z0-9-]+)\/?$/);
   const BUSINESS_SLUG = pathMatch ? pathMatch[1] : null;   // null = the default business
   const POLL_MS = 8000;   // how often an open chat checks for support-team messages
@@ -199,6 +206,10 @@
     article.append(bubble);
     for (const action of data.actions || []) article.append(actionCard(action));
     if (data.turn_id) article.append(ratingRow(data));
+    if (data.needs_verification && isGuest() && isNew) {
+      els.log.querySelectorAll(".verify-card").forEach((c) => c.remove());   // only the latest one
+      article.append(verifyCard(data._question));
+    }
     if (data.assigned_agent) {   // replies with routing details can be opened in the panel
       replyData.set(article, data);
       article.classList.add("has-details");
@@ -300,6 +311,186 @@
     const wrap = el("div", "rate-wrap");
     wrap.append(row, slot);
     return wrap;
+  }
+
+  // ---------- sign-in without a password ----------
+
+  // Order number + email, then the 6-digit code from the email. Used on the sign-in page and, for guests,
+  // inside the chat. `onSignedIn(account)` runs when the code is right.
+  function codeForm({ onSignedIn, idPrefix }) {
+    const wrap = el("div", "code-flow");
+    const ask = el("form", "login-form code-form");
+    ask.noValidate = true;
+    const field = (id, label, attrs) => {
+      const l = el("label", null, label);
+      l.htmlFor = `${idPrefix}-${id}`;
+      const input = el("input");
+      input.id = l.htmlFor;
+      Object.assign(input, attrs);
+      return [l, input];
+    };
+    const [orderLabel, order] = field("order", "Order number", { type: "text", placeholder: "ORD-2001", autocomplete: "off",
+                                                                 spellcheck: false, maxLength: 40, autocapitalize: "characters" });
+    const [emailLabel, email] = field("email", "Email you ordered with", { type: "email", autocomplete: "email",
+                                                                         spellcheck: false, maxLength: 254 });
+    const askError = el("p", "form-error");
+    askError.setAttribute("role", "alert");
+    askError.hidden = true;
+    const askButton = el("button", "btn-primary", "Email me a code");
+    askButton.type = "submit";
+    ask.append(orderLabel, order, emailLabel, email, askError, askButton);
+
+    const check = el("form", "login-form code-form");
+    check.noValidate = true;
+    check.hidden = true;
+    const sent = el("p", "code-sent");
+    sent.setAttribute("role", "status");
+    const [codeLabel, code] = field("code", "6-digit code", { type: "text", inputMode: "numeric", autocomplete: "one-time-code",
+                                                              maxLength: 9, placeholder: "123456" });
+    const checkError = el("p", "form-error");
+    checkError.setAttribute("role", "alert");
+    checkError.hidden = true;
+    const checkButton = el("button", "btn-primary", "Sign in");
+    checkButton.type = "submit";
+    const again = el("p", "code-again");
+    const resend = el("button", "link-button", "Send a new code");
+    resend.type = "button";
+    const change = el("button", "link-button", "Use a different order");
+    change.type = "button";
+    again.append(resend, " · ", change);
+    check.append(sent, codeLabel, code, checkError, checkButton, again);
+    const demoHint = () => {          // demo mode: demo customers' emails go to the test inbox, not the internet
+      const demo = el("p", "field-hint code-demo");
+      const link = el("a", null, "test inbox");
+      link.href = "/dev/outbox";
+      link.target = "_blank";
+      link.rel = "noopener";
+      demo.append("Demo: the code is in the ", link, ".");
+      return demo;
+    };
+    let challenge = null;
+
+    async function post(path, body) {
+      const res = await fetch(`${API}${path}`, { method: "POST", headers: { "Content-Type": "application/json" },
+                                                 body: JSON.stringify({ ...body, business: state.business && state.business.slug }) });
+      let data = null;
+      try { data = await res.json(); } catch { /* ignore */ }
+      return { res, data };
+    }
+    const fail = (p, text) => { p.textContent = text; p.hidden = false; };
+
+    async function requestCode() {
+      askError.hidden = true;
+      const o = order.value.trim(), e = email.value.trim();
+      if (!o) { fail(askError, "Enter your order number."); order.focus(); return; }
+      if (!EMAIL_RE.test(e)) { fail(askError, "Enter the email address you used for the order."); email.focus(); return; }
+      askButton.disabled = true;
+      try {
+        const { res, data } = await post("/api/v1/auth/code", { order_id: o, email: e });
+        if (res.status !== 202) { fail(askError, (data && data.detail) || "Couldn't send a code. Try again."); return; }
+        challenge = data.challenge;
+        sent.textContent = data.note;
+        if (state.demo && !check.querySelector(".code-demo")) check.append(demoHint());
+        ask.hidden = true;
+        check.hidden = false;
+        code.value = "";
+        checkError.hidden = true;
+        code.focus();
+      } catch {
+        fail(askError, "Can't reach the server. Check your connection and try again.");
+      } finally {
+        askButton.disabled = false;
+      }
+    }
+    ask.addEventListener("submit", (ev) => { ev.preventDefault(); ev.stopPropagation(); requestCode(); });
+    check.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      checkError.hidden = true;
+      if (code.value.replace(/\D/g, "").length !== 6) { fail(checkError, "Type the 6 digits from the email."); code.focus(); return; }
+      checkButton.disabled = true;
+      try {
+        const { res, data } = await post("/api/v1/auth/code/verify", { challenge, code: code.value });
+        if (res.ok) { onSignedIn(data.customer); return; }
+        fail(checkError, (data && data.detail) || "Couldn't check the code. Try again.");
+        code.select();
+      } catch {
+        fail(checkError, "Can't reach the server. Check your connection and try again.");
+      } finally {
+        checkButton.disabled = false;
+      }
+    });
+    resend.addEventListener("click", () => { check.hidden = true; ask.hidden = false; requestCode(); });
+    change.addEventListener("click", () => { check.hidden = true; ask.hidden = false; order.select(); order.focus(); });
+    wrap.append(ask, check);
+    return wrap;
+  }
+
+  // Under a reply that needed an account: verify here, then the question is asked again as the customer.
+  function verifyCard(question) {
+    const card = el("section", "verify-card");
+    card.setAttribute("aria-label", "Verify with your order number");
+    card.append(el("h3", null, "Verify with your order number"),
+      el("p", "verify-text", "We'll email a code to the address on the order. Then I can look into it for you."));
+    card.append(codeForm({ idPrefix: `verify-${Date.now()}`, onSignedIn: (account) => showChat(account, { ask: question }) }));
+    return card;
+  }
+
+  function openVerify() {
+    let card = els.log.querySelector(".verify-card");
+    if (!card) {
+      card = verifyCard(null);
+      els.log.append(card);
+    }
+    card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    card.querySelector("input").focus();
+  }
+
+  async function startGuest() {
+    els.guestError.hidden = true;
+    els.guestButton.disabled = true;
+    try {
+      const res = await fetch(`${API}/api/v1/auth/guest`, { method: "POST", headers: { "Content-Type": "application/json" },
+                                                            body: JSON.stringify({ business: state.business && state.business.slug }) });
+      let data = null;
+      try { data = await res.json(); } catch { /* ignore */ }
+      if (res.status === 201) { showChat(data.customer); return; }
+      els.guestError.textContent = (data && data.detail) || "Couldn't start the chat. Try again.";
+      els.guestError.hidden = false;
+    } catch {
+      els.guestError.textContent = "Can't reach the server. Check that it's running, then try again.";
+      els.guestError.hidden = false;
+    } finally {
+      els.guestButton.disabled = false;
+    }
+  }
+
+  function selectTab(which) {
+    const code = which === "code";
+    els.tabCode.setAttribute("aria-selected", String(code));
+    els.tabPassword.setAttribute("aria-selected", String(!code));
+    els.tabCode.tabIndex = code ? 0 : -1;
+    els.tabPassword.tabIndex = code ? -1 : 0;
+    els.codePanel.hidden = !code;
+    els.passwordPanel.hidden = code;
+  }
+
+  // The sign-in page offers what the business allows: guest chat, order number + code, password.
+  function setUpSignIn() {
+    const b = state.business || {};
+    const guests = b.guest_chat !== false, codes = b.code_sign_in !== false;
+    els.guestStart.hidden = !guests;
+    els.orLine.hidden = !guests;
+    els.signinTabs.hidden = !codes;
+    els.loginTitle.textContent = guests ? "How can we help?" : "Sign in to get help";
+    els.loginLead.textContent = guests
+      ? `Ask ${b.name || "us"} a question, or sign in to see your orders and requests.`
+      : `Use your ${b.name || ""} order number, or the email and password on your account.`.replace("  ", " ");
+    if (codes && !els.codePanel.childElementCount) {
+      els.codePanel.append(codeForm({ idPrefix: "signin", onSignedIn: (account) => showChat(account) }));
+    }
+    selectTab(codes ? (els.passwordPanel.dataset.chosen ? "password" : "code") : "password");
+    if (!codes) els.codePanel.hidden = true;
   }
 
   function selectReply(article) {
@@ -530,6 +721,7 @@
 
   function describeTool(call) {
     const a = call.args || {};
+    if (call.refused) return "Wanted to look at the customer's account, but guests can't: asked them to verify";
     switch (call.name) {
       case "search_knowledge_base": return `Searched help articles for “${a.query || ""}”`;
       case "get_order_payments": return `Checked the payments on ${a.order_id || "an order"}`;
@@ -736,6 +928,7 @@
       try { data = await res.json(); } catch { /* non-JSON error page */ }
       if (!res.ok) throw Object.assign(new Error("request failed"), { status: res.status, detail: data && data.detail });
       typing.remove();
+      data._question = text;          // asked again by itself if a guest verifies from this reply
       state.sessionId = data.session_id;
       store.set(sessionKey(state.customerId), data.session_id);
       if (data.message_masked) showMasked(data);
@@ -760,7 +953,7 @@
 
   // ---------- sign-in ----------
 
-  function showChat(account) {
+  function showChat(account, { ask = null } = {}) {
     if (state.business && account.business && account.business.slug !== state.business.slug) {
       // Signed in to another business in this browser: that sign-in doesn't count here.
       showLogin(`You're signed in to ${account.business.name}. Sign in with your ${state.business.name} account to chat here.`);
@@ -769,12 +962,27 @@
     state.account = account;
     state.customerId = account.id;
     // Plans are a software-company idea; shop customers just have "Customer".
-    els.accountName.textContent = account.plan && account.plan !== "Customer" ? `${account.name} (${account.plan})` : account.name;
+    const guest = account.role === "guest";
+    els.signedInLabel.textContent = guest ? "Chatting as" : "Signed in as";
+    els.accountName.textContent = guest ? "Guest"
+      : account.plan && account.plan !== "Customer" ? `${account.name} (${account.plan})` : account.name;
+    els.accountLink.hidden = guest;                  // guests have no account page
+    els.signOut.textContent = guest ? "Leave" : "Sign out";
+    els.guestBar.hidden = !guest || !(state.business && state.business.code_sign_in !== false);
     els.loginView.hidden = true;
     els.chatView.hidden = false;
     els.chatActions.hidden = false;
     document.body.classList.remove("is-loading");
-    openConversation().then(() => els.input.focus());
+    openConversation().then(() => {
+      if (ask) {            // a guest just verified: carry on with the question that needed the account
+        const empty = els.log.querySelector(".empty");
+        if (empty) empty.remove();
+        els.log.append(el("p", "history-note", `You're signed in as ${account.name}. Asking your question again.`));
+        sendMessage(ask);
+      } else {
+        els.input.focus();
+      }
+    });
     startPolling();
   }
 
@@ -792,15 +1000,19 @@
     els.loginNotice.textContent = notice || "";
     clearLoginErrors();
     els.password.value = "";
+    els.guestBar.hidden = true;
     showSigninPanel();
-    loadDemoAccounts();
+    loadDemoAccounts().then(setUpSignIn);
     loadAuthOptions();
   }
 
   function showSigninPanel() {
     els.signupPanel.hidden = true;
     els.signinPanel.hidden = false;
-    (els.email.value ? els.password : els.email).focus();
+    setUpSignIn();
+    if (!els.guestStart.hidden) els.guestButton.focus();
+    else if (!els.codePanel.hidden) els.codePanel.querySelector("input").focus();
+    else (els.email.value ? els.password : els.email).focus();
   }
 
   function showSignupPanel() {
@@ -872,6 +1084,7 @@
       const res = await fetch(`${API}/api/v1/demo/accounts`);
       if (!res.ok) return;                 // demo mode is off
       const all = await res.json();
+      state.demo = true;
       const here = state.business ? state.business.slug : null;
       // This business's customers; team accounts sign in on the console at /staff.
       const accounts = all.filter((a) => a.role === "customer" && a.business_slug === here);
@@ -901,6 +1114,8 @@
         b.append(el("span", "demo-account-name", `Sign in as ${a.name}`),
                  el("span", "demo-account-meta", meta));
         b.addEventListener("click", () => {
+          els.passwordPanel.dataset.chosen = "1";
+          selectTab("password");
           els.email.value = a.email;
           els.password.value = a.password;
           clearLoginErrors();
@@ -999,9 +1214,10 @@
 
   async function signOut() {
     // Forget this browser's copies of the conversation details; the server keeps the chat itself.
+    const guest = isGuest();
     if (state.sessionId) store.del(detailsKey(state.sessionId));
     try { await fetch(`${API}/api/v1/auth/logout`, { method: "POST" }); } catch { /* still sign out locally */ }
-    showLogin("You're signed out.");
+    showLogin(guest ? "You've left the guest chat." : "You're signed out.");
   }
 
   // ---------- events ----------
@@ -1037,6 +1253,16 @@
     });
   }
   els.signOut.addEventListener("click", signOut);
+  els.guestButton.addEventListener("click", startGuest);
+  els.guestVerify.addEventListener("click", openVerify);
+  els.tabCode.addEventListener("click", () => { delete els.passwordPanel.dataset.chosen; selectTab("code"); });
+  els.tabPassword.addEventListener("click", () => { els.passwordPanel.dataset.chosen = "1"; selectTab("password"); els.email.focus(); });
+  els.signinTabs.addEventListener("keydown", (e) => {     // arrow keys move between the two tabs
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    const next = e.target === els.tabCode ? els.tabPassword : els.tabCode;
+    next.click();
+    next.focus();
+  });
   els.toSignup.addEventListener("click", showSignupPanel);
   els.toSignin.addEventListener("click", showSigninPanel);
   els.signupForm.addEventListener("submit", (e) => {

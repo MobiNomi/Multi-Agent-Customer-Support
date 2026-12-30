@@ -20,7 +20,7 @@ class AuthUser:
     name: str
     email: str
     plan: str
-    role: str                     # customer, staff (support agent) or owner
+    role: str                     # customer, guest (no account, see app/auth/visitors.py), staff or owner
     orders: List[str] = field(default_factory=list)
     business_id: Optional[str] = None
     business_slug: Optional[str] = None
@@ -35,6 +35,10 @@ class AuthUser:
     @property
     def is_owner(self) -> bool:
         return self.role == "owner"
+
+    @property
+    def is_guest(self) -> bool:
+        return self.role == "guest"
 
 
 class LoginFailed(Exception):

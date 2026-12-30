@@ -13,6 +13,7 @@ import logging
 from datetime import timedelta
 from typing import Dict, Iterable, List, Optional
 
+from app.auth import visitors
 from app.business import insights
 from app.config import get_settings
 from app.database.connection import session_scope
@@ -221,6 +222,8 @@ def cleanup(checkpointer, days: Optional[int] = None) -> Dict[str, int]:
             counts["missed_searches"] = s.query(MissedSearch).filter(MissedSearch.last_seen < cutoff) \
                 .delete(synchronize_session=False)
             counts["chat_turns"] = insights.delete_old(s, cutoff)
+    with session_scope() as s:      # whatever the retention: expired codes, and guests whose chats are gone
+        counts["sign_in_codes"], counts["guests"] = visitors.delete_old(s)
         counts["dead_links"] = s.query(AccountLink).filter(
             AccountLink.expires_at < now - timedelta(days=DEAD_LINKS_KEPT_DAYS)).delete(synchronize_session=False)
     if any(counts.values()):

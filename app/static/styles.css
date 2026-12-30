@@ -242,6 +242,29 @@ body.panel-closed .panel { display: none; }
 }
 .meta-ticket { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-weight: 500; }
 .meta-ticket svg { width: 15px; height: 15px; flex: none; }
+/* sign-in without a password: guests, order number + emailed code */
+.btn-block { width: 100%; }
+.guest-start { display: grid; gap: 8px; margin-bottom: 4px; }
+.guest-start .field-hint { margin: 0; }
+.or-line { display: flex; align-items: center; gap: 12px; margin: 22px 0 14px; font-size: 13.5px; color: var(--muted); }
+.or-line::before, .or-line::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.segmented.signin-tabs { display: flex; margin-bottom: 16px; }
+.signin-tabs .segment { flex: 1; }
+.segment[aria-selected="true"] { color: var(--ink); font-weight: 600; background: var(--surface); box-shadow: 0 1px 2px rgba(27, 42, 58, 0.14); }
+.segment:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 1px; }
+.code-flow .login-form { margin: 0; }
+.code-sent { margin: 0 0 6px; padding: 10px 12px; font-size: 14px; background: var(--paper); border-radius: 8px; }
+.code-form input[inputmode="numeric"] { font-size: 20px; letter-spacing: 0.25em; font-variant-numeric: tabular-nums; }
+.code-again { margin: 10px 0 0; font-size: 14px; color: var(--muted); }
+.code-demo { margin: 8px 0 0; }
+.code-demo a { color: var(--cobalt); font-weight: 500; }
+.verify-card { display: grid; gap: 6px; max-width: 440px; margin-top: 10px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--cobalt); border-radius: 10px; }
+.verify-card h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.verify-text { margin: 0 0 4px; font-size: 14px; color: var(--muted); }
+.log > .verify-card { justify-self: start; }
+.guest-bar { margin: 6px 0 0; font-size: 13.5px; color: var(--muted); }
+.guest-bar .link-button { font-size: inherit; }
+
 /* "Helpful?" thumbs under a reply */
 .rate-wrap { display: grid; gap: 6px; margin-top: 4px; max-width: 100%; }
 .rate { display: flex; align-items: center; gap: 2px; min-height: 32px; font-size: 13px; color: var(--muted); }
@@ -920,6 +943,13 @@ input.field { height: 42px; }
 .role-support { justify-self: start; background: var(--human-wash); }
 .chat-line.is-highlight { box-shadow: 0 0 0 2px var(--human); }
 .chat-dialog-note { margin: 0; padding: 0 18px 16px; font-size: 12.5px; color: var(--muted); }
+
+.signin-options { display: grid; gap: 12px; margin: 6px 0 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; }
+.signin-options legend { padding: 0 6px; font-size: 14px; font-weight: 600; }
+.signin-options .field-hint { margin: 0; }
+.check-row { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.check-row input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--cobalt); flex-shrink: 0; }
+.check-row strong { display: block; font-size: 14.5px; font-weight: 500; }
 
 /* customer words: word rules and searches that found nothing */
 .btn-small { height: 32px; padding: 0 12px; font-size: 13.5px; }

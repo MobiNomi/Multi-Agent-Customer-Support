@@ -467,14 +467,15 @@
       field("Greeting", greeting, "The first thing customers read on your help page."),
       field("Support email", email, "Optional. The assistant can mention it."),
       field("Currency", currency, "Used for amounts in refunds and orders."),
-      link, save);
+      signInOptions(b), link, save);
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       save.disabled = true;
       const tone = form.querySelector("input[name=tone]:checked");
       const { ok, data, detail } = await api("/api/v1/setup/business", { method: "PUT", body: {
         name: name.value, bot_name: bot.value, about: about.value, greeting: greeting.value,
-        support_email: email.value, currency: currency.value, tone: tone ? tone.value : undefined } }).finally(() => { save.disabled = false; });
+        support_email: email.value, currency: currency.value, tone: tone ? tone.value : undefined,
+        guest_chat: $("bp-guests").checked, code_sign_in: $("bp-codes").checked } }).finally(() => { save.disabled = false; });
       if (!ok) { notice(form, detail || "Couldn't save. Try again.", "stop"); return; }
       state.overview = data;
       els.brandName.textContent = data.business.name;
@@ -482,6 +483,31 @@
     });
     els.main.append(sectionHead("Business profile", "Who the assistant works for and how it talks."), form);
     name.focus();
+  }
+
+  // How customers can start chatting: as a guest (documents only), with an order number and an emailed code,
+  // or with a password (always on).
+  function signInOptions(b) {
+    const box = el("fieldset", "signin-options");
+    box.append(el("legend", null, "How customers start chatting"));
+    const option = (id, checked, title, hint) => {
+      const row = el("label", "check-row");
+      const cb = el("input");
+      cb.type = "checkbox";
+      cb.id = id;
+      cb.checked = checked;
+      const text = el("span");
+      text.append(el("strong", null, title), el("span", "field-hint", hint));
+      row.append(cb, text);
+      return row;
+    };
+    box.append(
+      option("bp-guests", b.guest_chat !== false, "Ask a question without an account",
+        "Visitors get answers from your documents. They can't see or change any order until they verify."),
+      option("bp-codes", b.code_sign_in !== false, "Sign in with an order number",
+        "Customers type an order number and their email, and get a 6-digit code by email. Needs email sending set up."),
+      el("p", "field-hint", "Signing in with a password always works."));
+    return box;
   }
 
   // ---------- help documents ----------
@@ -942,7 +968,9 @@
       ]),
       miniCard("Activity", [
         ["Chats", numFmt.format(d.chats)],
-        ["Customers", numFmt.format(d.customers)],
+        ["Signed-in customers", numFmt.format(d.customers)],
+        ["Guests (no account)", numFmt.format(d.guests || 0)],
+        ["Guests asked to verify", numFmt.format(d.asked_to_verify || 0)],
         ["Greetings and small talk", numFmt.format(d.small_talk)],
         ["Typical time to answer", d.typical_reply_seconds == null ? "–" : `${d.typical_reply_seconds} s`],
       ]),

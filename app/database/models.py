@@ -32,6 +32,8 @@ class Business(Base):
     knowledge_version = Column(Integer, nullable=False, default=0)  # bumped on every document change
     verified_at = Column(DateTime, nullable=True)            # owner confirmed their email; the help page is open
     weekly_email = Column(Boolean, nullable=False, default=True, server_default=true())  # weekly summary email
+    guest_chat = Column(Boolean, nullable=False, default=True, server_default=true())    # visitors ask without an account
+    code_sign_in = Column(Boolean, nullable=False, default=True, server_default=true())  # order number + emailed code
     weekly_email_at = Column(DateTime, nullable=True)        # when the last one went out (or the clock started)
     created_at = Column(DateTime, default=utcnow_naive)
     updated_at = Column(DateTime, default=utcnow_naive)
@@ -83,6 +85,22 @@ class MissedSearch(Base):
     first_seen = Column(DateTime, default=utcnow_naive)
     last_seen = Column(DateTime, default=utcnow_naive, index=True)
     dismissed_at = Column(DateTime, nullable=True)           # the owner hid it; it stays hidden
+
+
+class SignInCode(Base):
+    """A 6-digit sign-in code emailed to the customer who owns an order (app/auth/codes.py). The ID is the
+    random "challenge" the browser holds; the code itself is stored only as a keyed hash. A challenge
+    whose order and email didn't match has no customer and no code, and fails like a wrong code."""
+    __tablename__ = "sign_in_codes"
+
+    id = Column(String, primary_key=True)
+    business_id = Column(String, ForeignKey("businesses.id"), nullable=False, index=True)
+    customer_id = Column(String, ForeignKey("customers.id"), nullable=True, index=True)
+    code_hash = Column(String, nullable=True)
+    created_at = Column(DateTime, default=utcnow_naive, index=True)
+    expires_at = Column(DateTime, nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    used_at = Column(DateTime, nullable=True)
 
 
 class ChatTurn(Base):

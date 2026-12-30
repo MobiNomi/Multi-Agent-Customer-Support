@@ -46,6 +46,8 @@ class BusinessSettings(BaseModel):
     support_email: Optional[str]
     currency: str
     chat_path: str = Field(description="Where customers chat with this business's assistant, e.g. /b/neel-threads")
+    guest_chat: bool = Field(True, description="Visitors can ask questions without signing in (documents only).")
+    code_sign_in: bool = Field(True, description="Customers can sign in with an order number and an emailed code.")
 
 
 class SetupProgress(BaseModel):
@@ -73,6 +75,8 @@ class BusinessUpdate(BaseModel):
     greeting: Optional[str] = Field(None, max_length=1000)
     support_email: Optional[str] = Field(None, max_length=254)
     currency: Optional[str] = None
+    guest_chat: Optional[bool] = None
+    code_sign_in: Optional[bool] = None
 
 
 class BusinessSignup(BaseModel):
@@ -196,6 +200,7 @@ class OutcomeCounts(BaseModel):
     handoff: int = Field(description="Passed to a person.")
     blocked: int = Field(description="Stopped by a safety check.")
     small_talk: int
+    asked_to_verify: int = Field(0, description="Guests asked to sign in with their order number first.")
     answered_share: Optional[float] = Field(description="answered / questions, 0 to 1. Empty with no questions.")
 
 
@@ -225,7 +230,8 @@ class Dashboard(OutcomeCounts):
     to: str
     previous: OutcomeCounts = Field(description="The same numbers for the period just before, for comparison.")
     chats: int
-    customers: int
+    customers: int = Field(description="Signed-in customers who chatted.")
+    guests: int = Field(0, description="Guests (no account) who chatted.")
     typical_reply_seconds: Optional[float] = Field(description="Median time to answer a question.")
     ratings: Dict[str, int] = Field(description='{"helpful": n, "not_helpful": n} for replies in the period.')
     per_day: List[DayCounts]
@@ -305,7 +311,8 @@ def _settings_out(profile) -> BusinessSettings:
     return BusinessSettings(id=profile.id, slug=profile.slug, name=profile.name, bot_name=profile.bot_name,
                             about=profile.about, tone=profile.tone, greeting=profile.greeting,
                             support_email=profile.support_email, currency=profile.currency,
-                            chat_path=f"/b/{profile.slug}")
+                            chat_path=f"/b/{profile.slug}", guest_chat=profile.guest_chat,
+                            code_sign_in=profile.code_sign_in)
 
 
 def _progress(business_id: str, profile) -> SetupProgress:

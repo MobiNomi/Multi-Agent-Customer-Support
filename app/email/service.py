@@ -13,6 +13,7 @@ one-time links. Check your settings with: python -m scripts.send_test_email you@
 """
 import html
 import logging
+import re
 import smtplib
 import socket
 import ssl
@@ -99,6 +100,15 @@ def html_body(email: Email) -> Optional[str]:
             + "".join(parts) + "</div></body></html>")
 
 
+# Addresses that can't receive mail (RFC 2606 and 6761): the demo accounts and guests use them. Email to them is
+# never handed to a provider (it would bounce); in demo mode it can be read at /dev/outbox.
+_RESERVED = re.compile(r"@(?:[^@]+\.)?(?:example\.(?:com|net|org)|example|invalid|test|localhost)$", re.I)
+
+
+def can_receive(address: str) -> bool:
+    return bool(address) and not _RESERVED.search(address.strip())
+
+
 class EmailError(Exception):
     """An email provider said no. `message` explains it in plain words."""
 
@@ -111,7 +121,11 @@ def send(email: Email) -> str:
     """
     settings = get_settings()
     status, error, body = "logged", None, None
-    if settings.email_backend in ("smtp", "resend", "brevo"):
+    if settings.email_backend in ("smtp", "resend", "brevo") and not can_receive(email.to):
+        body = plain_text(email)
+        logger.info("Email NOT sent to %s (a test address that can't receive mail): %s.%s", email.to, email.subject,
+                    " Read it at /dev/outbox." if settings.demo_mode else "")
+    elif settings.email_backend in ("smtp", "resend", "brevo"):
         try:
             deliver(email)
             status = "sent"
@@ -287,9 +301,11 @@ def _mask(address: str) -> str:
 
 
 def outbox(limit: int = 30) -> List[dict]:
-    """The latest emails recorded by the console backend (for /dev/outbox)."""
+    """The latest emails recorded instead of sent (for /dev/outbox): everything with the console backend, and
+    with a real backend the ones to test addresses. Emails that really went out are never listed."""
     with session_scope() as s:
-        rows = s.query(EmailLog).order_by(EmailLog.id.desc()).limit(limit).all()
+        rows = (s.query(EmailLog).filter(EmailLog.status == "logged").order_by(EmailLog.id.desc())
+                .limit(limit).all())
         return [{"id": r.id, "to": r.to_address, "subject": r.subject, "kind": r.kind, "status": r.status,
                  "error": r.error, "body": r.body, "created_at": r.created_at.isoformat() + "Z" if r.created_at else None}
                 for r in rows]

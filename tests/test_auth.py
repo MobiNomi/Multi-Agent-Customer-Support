@@ -44,7 +44,8 @@ def test_sign_in_sets_secure_session_cookie(anon):
     assert res.status_code == 200
     body = res.json()
     assert body["customer"] == {"id": "CUS-1001", "name": "Ali Khan", "email": "ali@example.com",
-                                "plan": "Pro", "orders": ["ORD-1034"], "business": ACME_BRIEF}
+                                "plan": "Pro", "orders": ["ORD-1034"], "business": ACME_BRIEF,
+                                "role": "customer"}
     assert body["token_type"] == "bearer" and body["access_token"]
     cookie = res.headers["set-cookie"].lower()
     assert "acme_session=" in cookie and "httponly" in cookie and "samesite=lax" in cookie
@@ -207,7 +208,8 @@ def test_register_creates_signed_in_free_customer(anon):
     res = register(anon, name="  Ayesha   Malik ", email=" Ayesha@Gmail.COM ")
     assert res.status_code == 201
     assert res.json()["customer"] == {"id": NEW_ID, "name": "Ayesha Malik", "email": "ayesha@gmail.com",
-                                      "plan": "Free", "orders": [], "business": ACME_BRIEF}
+                                      "plan": "Free", "orders": [], "business": ACME_BRIEF,
+                                      "role": "customer"}
     assert "acme_session=" in res.headers["set-cookie"]
     assert anon.get("/api/v1/auth/me").json()["id"] == NEW_ID
 

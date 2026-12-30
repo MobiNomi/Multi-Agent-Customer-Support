@@ -20,7 +20,7 @@ from app.production import checks, enforce, UnsafeProductionSettings
 from tests.fakes import FakeLLM
 from tests.helpers import sign_in
 
-MAIL = Email(to="ali@example.com", subject="Hello", text="the link", kind="test", sender_name="Neel Threads")
+MAIL = Email(to="ali@shop.pk", subject="Hello", text="the link", kind="test", sender_name="Neel Threads")
 
 
 def use(monkeypatch, **env):
@@ -50,7 +50,7 @@ def test_resend_sends_over_https(monkeypatch):
     call = post.calls[0]
     assert call["url"] == "https://api.resend.com/emails"
     assert call["headers"]["Authorization"] == "Bearer re_test"
-    assert call["json"] == {"from": "Neel Threads <help@shop.pk>", "to": ["ali@example.com"], "subject": "Hello",
+    assert call["json"] == {"from": "Neel Threads <help@shop.pk>", "to": ["ali@shop.pk"], "subject": "Hello",
                             "text": "the link"}
     with session_scope() as s:
         row = s.query(EmailLog).one()
@@ -65,7 +65,7 @@ def test_brevo_sends_over_https(monkeypatch):
     call = post.calls[0]
     assert call["url"] == "https://api.brevo.com/v3/smtp/email" and call["headers"]["api-key"] == "xkeysib-test"
     assert call["json"] == {"sender": {"name": "Neel Threads", "email": "help@shop.pk"},
-                            "to": [{"email": "ali@example.com"}], "subject": "Hello", "textContent": "the link"}
+                            "to": [{"email": "ali@shop.pk"}], "subject": "Hello", "textContent": "the link"}
 
 
 @pytest.mark.parametrize("backend,status,message,words", [
@@ -336,7 +336,7 @@ def test_server_log_says_why_no_reset_email_was_sent(client, caplog):
 
 def test_link_emails_send_an_html_button_through_every_provider(monkeypatch):
     url = "https://help.shop.pk/account#reset=abc"
-    mail = Email(to="ali@example.com", subject="Reset", text=f"Hi\n\n{url}\n\nBye", kind="reset_password",
+    mail = Email(to="ali@shop.pk", subject="Reset", text=f"Hi\n\n{url}\n\nBye", kind="reset_password",
                  sender_name="Neel Threads", action_url=url, action_label="Choose a new password")
     use(monkeypatch, EMAIL_BACKEND="resend", RESEND_API_KEY="re_test", EMAIL_FROM="help@shop.pk")
     post = Recorder()

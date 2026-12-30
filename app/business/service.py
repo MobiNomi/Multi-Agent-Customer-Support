@@ -42,6 +42,8 @@ class BusinessProfile:
     currency: str
     knowledge_version: int
     verified: bool = True      # the owner confirmed their email, so customers can use the help page
+    guest_chat: bool = True    # visitors can ask questions without signing in (documents only)
+    code_sign_in: bool = True  # customers can sign in with an order number and a code sent to their email
 
     @property
     def is_open(self) -> bool:
@@ -61,6 +63,7 @@ def _profile(b: Business) -> BusinessProfile:
                            about=b.about or "", tone=b.tone if b.tone in TONES else "friendly",
                            greeting=b.greeting or "", support_email=b.support_email,
                            currency=b.currency or "USD", knowledge_version=b.knowledge_version or 0,
+                           guest_chat=b.guest_chat is not False, code_sign_in=b.code_sign_in is not False,
                            verified=b.verified_at is not None)
 
 
@@ -169,6 +172,9 @@ def clean_profile_fields(fields: dict) -> dict:
         if fields["tone"] not in TONES:
             raise ValueError(f"Tone must be one of: {', '.join(TONES)}.")
         out["tone"] = fields["tone"]
+    for key in ("guest_chat", "code_sign_in"):
+        if fields.get(key) is not None:
+            out[key] = bool(fields[key])
     if fields.get("currency") is not None:
         currency = str(fields["currency"]).upper()
         if currency not in CURRENCIES:

@@ -178,7 +178,7 @@ def test_chat_reports_tools_used(client, fake_llm):
         AIMessage(content="TXN-8922 is a duplicate."),
     ]
     data = client.post("/api/v1/chat", json={"message": "charged twice for ORD-1034"}).json()
-    assert data["tools_used"] == [{"name": "get_order_payments", "args": {"order_id": "ORD-1034"}}]
+    assert data["tools_used"] == [{"name": "get_order_payments", "args": {"order_id": "ORD-1034"}, "refused": False}]
 
 
 def test_session_history(client, fake_llm):
