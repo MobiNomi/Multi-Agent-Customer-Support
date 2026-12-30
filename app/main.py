@@ -2,6 +2,7 @@ import asyncio
 import html
 import logging
 import re
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -31,7 +32,7 @@ from app.auth.ratelimit import SlidingWindowLimiter
 from app.auth.service import (AccountLocked, AuthUser, EmailTaken, LoginFailed, authenticate,
                               register_customer, validate_registration)
 from app.auth.session import start_session
-from app.business import knowledge
+from app.business import insights, knowledge
 from app.business.service import BusinessNotFound, business_count, default_business, resolve
 from app.config import get_settings
 from app.database.connection import check_db, init_db, session_scope
@@ -39,7 +40,7 @@ from app.database.models import Customer
 from app.database.seed import (DEMO_ACCOUNTS, DEMO_PASSWORD, DEMO_STAFF, DEMO_TEAM, ensure_demo_passwords,
                                ensure_demo_payments, ensure_demo_staff, ensure_demo_store, ensure_demo_words,
                                seed_if_empty)
-from app.graph.history import (current_turn_action_ids, current_turn_reply, current_turn_retrieved,
+from app.graph.history import (current_turn_action_ids, current_turn_reply, current_turn_reply_id, current_turn_retrieved,
                                current_turn_sources, current_turn_tool_calls)
 from app.graph.workflow import build_support_graph
 from app.guardrails.notes import notes as guardrail_notes
@@ -93,6 +94,7 @@ async def lifespan(app: FastAPI):
     app.state.reset_limiter = SlidingWindowLimiter(10, 3600)   # "forgot password" requests per IP per hour
     app.state.chat_limiter = SlidingWindowLimiter(settings.chat_messages_per_minute, 60)
     app.state.extract_limiter = SlidingWindowLimiter(40, 600)   # file uploads read per business per 10 minutes
+    app.state.summary_email_limiter = SlidingWindowLimiter(3, 3600)  # "email me this summary" per owner per hour
     # Checkpointer = per-session conversation memory (SQLite by default, survives restarts).
     with open_checkpointer() as checkpointer:
         app.state.graph = build_support_graph(checkpointer=checkpointer)
@@ -103,7 +105,7 @@ async def lifespan(app: FastAPI):
             privacy.cleanup(checkpointer)             # then once a day, below
         except Exception:
             logger.exception("Clean-up of old chats failed")
-        cleaner = asyncio.create_task(_clean_up_daily(checkpointer))
+        cleaner = asyncio.create_task(_background_jobs(checkpointer))
         logger.info("Chat page: http://127.0.0.1:8000  |  Staff console: http://127.0.0.1:8000/staff  |  "
                     "Setup panel: http://127.0.0.1:8000/setup  |  API docs: http://127.0.0.1:8000/docs")
         try:
@@ -112,20 +114,31 @@ async def lifespan(app: FastAPI):
             cleaner.cancel()
 
 
-async def _clean_up_daily(checkpointer) -> None:
-    """Delete chats older than CHAT_RETENTION_DAYS (and other old records) once a day while the app runs."""
+async def _background_jobs(checkpointer) -> None:
+    """While the app runs: weekly summary emails (checked every hour, starting a minute after start-up, so a
+    server restarted every day still sends them) and the daily clean-up of chats older than
+    CHAT_RETENTION_DAYS (and other old records)."""
+    base_url = get_settings().public_base_url or "http://127.0.0.1:8000"
+    last_cleanup = time.monotonic()
+    await asyncio.sleep(60)
     while True:
-        await asyncio.sleep(24 * 3600)
         try:
-            await run_in_threadpool(privacy.cleanup, checkpointer)
+            await run_in_threadpool(insights.send_weekly_reports, base_url)
         except Exception:
-            logger.exception("Clean-up of old chats failed")
+            logger.exception("Weekly summary emails failed")
+        if time.monotonic() - last_cleanup >= 24 * 3600:
+            last_cleanup = time.monotonic()
+            try:
+                await run_in_threadpool(privacy.cleanup, checkpointer)
+            except Exception:
+                logger.exception("Clean-up of old chats failed")
+        await asyncio.sleep(3600)
 
 
 app = FastAPI(
     title="Multi-Agent Customer Support System",
     description="Customer support API powered by LangGraph and Groq.",
-    version="2.5.1",
+    version="2.6.0",
     lifespan=lifespan,
 )
 
@@ -209,6 +222,8 @@ class ChatResponse(BaseModel):
     actions: List[ActionOut] = Field(default_factory=list,
                                      description="Changes this reply proposed. Each needs the customer's "
                                                  "confirmation: POST /api/v1/actions/{id}/confirm.")
+    turn_id: Optional[int] = Field(default=None, description="Present when the reply can be rated (an answer, not "
+                                                             "small talk or a refusal): POST /api/v1/feedback.")
 
 
 class HistoryMessage(BaseModel):
@@ -219,6 +234,19 @@ class HistoryMessage(BaseModel):
     kind: Optional[str] = None
     author: Optional[str] = Field(default=None, description="For support messages: the staff member's name.")
     created_at: Optional[str] = None
+    turn_id: Optional[int] = Field(default=None, description="For assistant replies that can be rated.")
+    rating: Optional[int] = Field(default=None, description="The customer's rating: 1 helpful, -1 not helpful.")
+
+
+class FeedbackRequest(BaseModel):
+    turn_id: int
+    rating: Literal[1, -1, 0] = Field(description="1 helpful, -1 not helpful, 0 take the rating back.")
+    comment: Optional[str] = Field(default=None, max_length=1000, description="What went wrong (thumbs down only).")
+
+
+class FeedbackResponse(BaseModel):
+    turn_id: int
+    rating: Optional[int]
 
 
 class SessionHistory(BaseModel):
@@ -422,6 +450,7 @@ def chat_endpoint(request: ChatRequest, user: AuthUser = Depends(get_current_cus
     settings = get_settings()
 
     message, masked_kinds = request.message, []
+    started = time.monotonic()
     if settings.guardrails_enabled:
         allowed, retry_after = app.state.chat_limiter.hit(customer_id)
         if not allowed:
@@ -471,12 +500,13 @@ def chat_endpoint(request: ChatRequest, user: AuthUser = Depends(get_current_cus
         except Exception:
             tools = ["(unavailable)"]
         logger.warning("Turn hit the step limit (session %s). Tools called: %s", session_id, tools)
-        return ChatResponse(
-            response=("Sorry, I couldn't finish working on that. Please rephrase, "
-                      "or ask for a human agent and I'll pass it on."),
-            session_id=session_id, assigned_agent=None, intent=None,
-            confidence=None, needs_human=False, ticket_id=None,
-        )
+        text = "Sorry, I couldn't finish working on that. Please rephrase, or ask for a human agent and I'll pass it on."
+        insights.record_turn(business_id=user.business_id, customer_id=customer_id,
+                             thread_id=config["configurable"]["thread_id"], message_id=None, desk=None,
+                             outcome="no_answer", question=message, reply=text,
+                             duration_ms=int((time.monotonic() - started) * 1000))
+        return ChatResponse(response=text, session_id=session_id, assigned_agent=None, intent=None,
+                            confidence=None, needs_human=False, ticket_id=None)
     except Exception as exc:
         unavailable = model_unavailable(exc)
         if unavailable:   # the AI provider is busy or down: tell the customer to try again, not "server error"
@@ -487,21 +517,42 @@ def chat_endpoint(request: ChatRequest, user: AuthUser = Depends(get_current_cus
         raise HTTPException(status_code=500, detail="Internal error while processing the message.")
 
     messages = output.get("messages", [])
+    reply = current_turn_reply(messages) or "Your request has been received and routed to the right team."
+    sources, tools_used = current_turn_sources(messages), current_turn_tool_calls(messages)
+    action_ids = current_turn_action_ids(messages)
+    # For the owner's dashboard: how this message ended (answered, couldn't answer, handed to a person...).
+    outcome = insights.outcome_of(output.get("assigned_agent"), output.get("ticket_id"), sources, tools_used,
+                                  action_ids)
+    turn_id = insights.record_turn(
+        business_id=user.business_id, customer_id=customer_id, thread_id=config["configurable"]["thread_id"],
+        message_id=current_turn_reply_id(messages), desk=output.get("assigned_agent"), outcome=outcome,
+        question=message, reply=reply, duration_ms=int((time.monotonic() - started) * 1000))
     return ChatResponse(
-        response=current_turn_reply(messages) or "Your request has been received and routed to the right team.",
+        response=reply,
         session_id=session_id,
         assigned_agent=output.get("assigned_agent"),
         intent=output.get("intent"),
         confidence=output.get("confidence"),
         needs_human=output.get("needs_human", False),
         ticket_id=output.get("ticket_id"),
-        sources=current_turn_sources(messages),
+        sources=sources,
         retrieved=current_turn_retrieved(messages),
-        tools_used=current_turn_tool_calls(messages),
+        tools_used=tools_used,
         guardrails=output.get("guardrail_notes") or [],
         message_masked=message if masked_kinds else None,
-        actions=actions_by_ids(current_turn_action_ids(messages), customer_id),
+        actions=actions_by_ids(action_ids, customer_id),
+        turn_id=turn_id if outcome in insights.RATEABLE else None,
     )
+
+
+@app.post("/api/v1/feedback", response_model=FeedbackResponse)
+def rate_reply(body: FeedbackRequest, user: AuthUser = Depends(get_current_customer)):
+    """Thumbs up or down on one of your own replies (`turn_id` from the chat response). A thumbs down can
+    say what went wrong; card numbers and the like in it are hidden. `rating: 0` takes the rating back."""
+    try:
+        return insights.rate(user.id, user.business_id, body.turn_id, body.rating, body.comment)
+    except insights.NotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 @app.get("/api/v1/sessions/{session_id}/messages", response_model=SessionHistory,
@@ -512,6 +563,11 @@ def session_history(session_id: str, user: AuthUser = Depends(get_current_custom
     Includes support messages and, under each reply that proposed a change, that request's current status.
     """
     log, last_update_id = thread_messages(app.state.graph, thread_id_for(user.id, session_id))
+    rated = insights.replies_for(user.id, (m.get("message_id") for m in log))
+    for m in log:
+        info = rated.get(m.pop("message_id", None) or "")
+        if info:
+            m.update(info)
     return SessionHistory(session_id=session_id, messages=with_actions(log, user.id),
                           last_update_id=last_update_id)
 

@@ -1,4 +1,5 @@
-/* Setup panel: a business owner describes the business, manages help documents, customer words and the team.
+/* Setup panel: a business owner sees the dashboard, describes the business, manages help documents, customer
+   words and the team.
    Talks to /api/v1/setup/* with the staff console's session (owners only). */
 (() => {
   "use strict";
@@ -19,10 +20,10 @@
     suBusiness: $("su-business"), suSlug: $("su-slug"), suAbout: $("su-about"), suCurrency: $("su-currency"),
     suName: $("su-name"), suEmail: $("su-email"), suPassword: $("su-password"), slugPrefix: $("slug-prefix"),
     navLinks: [...document.querySelectorAll(".setup-nav a")], navDocs: $("nav-docs"), navTeam: $("nav-team"),
-    navWords: $("nav-words"),
+    navWords: $("nav-words"), navDash: $("nav-dashboard"),
   };
   const state = { me: null, overview: null, docs: null, team: null, section: "overview", slugEdited: false,
-                  demoLoaded: false, editing: null, upload: null, words: null, missed: null };
+                  demoLoaded: false, editing: null, upload: null, words: null, missed: null, dashDays: 7 };
   const CURRENCIES = ["USD", "PKR", "EUR", "GBP", "AED", "SAR", "INR"];
   const TONE_LABELS = { friendly: "Friendly", formal: "Formal", brief: "Brief" };
 
@@ -298,6 +299,7 @@
     setCount(els.navDocs, data.progress.documents);
     setCount(els.navTeam, data.progress.team_members);
     setCount(els.navWords, data.progress.missed_searches);
+    setCount(els.navDash, data.progress.to_review);
   }
 
   function setCount(node, n) {
@@ -307,7 +309,7 @@
 
   function sectionFromHash() {
     const h = window.location.hash.replace("#", "");
-    return ["overview", "profile", "knowledge", "words", "team"].includes(h) ? h : "overview";
+    return ["overview", "dashboard", "profile", "knowledge", "words", "team"].includes(h) ? h : "overview";
   }
 
   function go(section, message, tone = "done") {
@@ -317,8 +319,8 @@
     for (const a of els.navLinks) a.setAttribute("aria-current", a.dataset.section === section ? "page" : "false");
     els.main.replaceChildren();
     if (section !== "overview") { const banner = confirmBanner(); if (banner) els.main.append(banner); }
-    const render = { overview: renderOverview, profile: renderProfile, knowledge: renderKnowledge, words: renderWords,
-                     team: renderTeam }[section];
+    const render = { overview: renderOverview, dashboard: renderDashboard, profile: renderProfile,
+                     knowledge: renderKnowledge, words: renderWords, team: renderTeam }[section];
     Promise.resolve(render()).then(() => {
       if (message) notice(els.main, message, tone);
       els.main.scrollTop = 0;
@@ -403,6 +405,14 @@
     list.append(share);
     frag.append(list);
 
+    if (p.to_review) {
+      const look = el("p", "setup-foot setup-foot-alert",
+        `${p.to_review} ${p.to_review === 1 ? "reply" : "replies"} couldn't help a customer. `);
+      const see = el("a", null, "See them on your dashboard");
+      see.href = "#dashboard";
+      look.append(see, ".");
+      frag.append(look);
+    }
     if (p.missed_searches) {
       const missed = el("p", "setup-foot setup-foot-alert",
         `${p.missed_searches} customer search${p.missed_searches === 1 ? "" : "es"} found nothing in your documents. `);
@@ -573,6 +583,407 @@
         out.append(hit);
       }
     });
+    return box;
+  }
+
+  // ---------- dashboard ----------
+
+  // Outcomes in a fixed order (bottom to top in the chart), with validated categorical colours 1 to 3.
+  const OUTCOMES = [
+    { key: "answered", name: "Answered", cls: "s1" },
+    { key: "no_answer", name: "Couldn't answer", cls: "s2" },
+    { key: "handoff", name: "Handed to your team", cls: "s3" },
+  ];
+  const DESK_NAMES = { billing_agent: "Orders & billing", technical_agent: "Technical", general_agent: "General",
+                       human_escalation: "Support team", guardrail: "Safety check" };
+  const numFmt = new Intl.NumberFormat();
+  const pct = (x) => (x == null ? "–" : `${Math.round(x * 100)}%`);
+  const plural = (n, one, many = `${one}s`) => `${numFmt.format(n)} ${n === 1 ? one : many}`;
+  const dayOf = (iso) => new Date(`${iso}T00:00:00`);
+  const longDay = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" });
+  const weekDay = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric" });
+  const monthDay = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
+
+  async function renderDashboard() {
+    const days = state.dashDays;
+    const tz = -new Date().getTimezoneOffset();
+    const [d, un, bad] = await Promise.all([
+      api(`/api/v1/setup/dashboard?days=${days}&tz=${tz}`),
+      api("/api/v1/setup/dashboard/replies?kind=unanswered"),
+      api("/api/v1/setup/dashboard/replies?kind=not_helpful"),
+    ]);
+    if (!d.ok || !un.ok || !bad.ok) throw new Error("Couldn't load the dashboard");
+    const data = d.data;
+    const wrap = el("div", "dash");
+    wrap.append(sectionHead("Dashboard",
+      "How your assistant is doing, what customers think of its answers, and what to fix next. Counting started with version 2.6."));
+    wrap.append(periodPicker(days));
+    const anything = data.questions + data.blocked + data.small_talk;
+    if (anything) {
+      wrap.append(headline(data), dayChart(data));
+    } else {
+      wrap.append(el("p", "words-empty",
+        `No customer messages in the last ${days} days. Share your help page link (see Overview) and the numbers appear here.`));
+    }
+    wrap.append(reviewBox(un.data, bad.data, data.missed_searches));
+    if (anything) wrap.append(breakdown(data));
+    wrap.append(weeklyBox(data.weekly_email));
+    els.main.append(wrap);
+  }
+
+  function periodPicker(days) {
+    const bar = el("div", "dash-filters");
+    const group = el("div", "segmented");
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Period");
+    for (const n of [7, 30, 90]) {
+      const b = button(`Last ${n} days`, "segment", () => { if (n !== state.dashDays) { state.dashDays = n; go("dashboard"); } });
+      b.setAttribute("aria-pressed", String(n === days));
+      group.append(b);
+    }
+    bar.append(group);
+    return bar;
+  }
+
+  function tile(label, value, note) {
+    const t = el("div", "tile");
+    t.append(el("p", "tile-label", label), el("p", "tile-value", value));
+    if (note) t.append(el("p", "tile-note", note));
+    return t;
+  }
+
+  function headline(d) {
+    const box = el("section", "dash-top");
+    box.setAttribute("aria-label", "Summary");
+    const hero = el("div", "dash-hero");
+    hero.append(el("p", "hero-value", pct(d.answered_share)),
+      el("p", "hero-label", d.questions
+        ? `of ${plural(d.questions, "question")} answered by the assistant`
+        : "No questions in this period, only greetings or blocked messages"));
+    const before = d.previous.answered_share;
+    if (d.answered_share != null && before != null) {
+      const points = Math.round((d.answered_share - before) * 100);
+      const delta = el("p", `delta${points > 0 ? " is-up" : points < 0 ? " is-down" : ""}`);
+      if (points) {
+        const arrow = el("span", "delta-icon", points > 0 ? "▲" : "▼");
+        arrow.setAttribute("aria-hidden", "true");
+        delta.append(arrow, " ");
+      }
+      delta.append(points ? `${Math.abs(points)} point${Math.abs(points) === 1 ? "" : "s"} ${points > 0 ? "higher" : "lower"} than the ${d.days} days before (${pct(before)})`
+        : `Same as the ${d.days} days before`);
+      hero.append(delta);
+    } else if (d.answered_share != null) {
+      hero.append(el("p", "delta", `No questions in the ${d.days} days before to compare with.`));
+    }
+    const diff = d.questions - d.previous.questions;
+    const rated = d.ratings.helpful + d.ratings.not_helpful;
+    const tiles = el("div", "dash-tiles");
+    tiles.append(
+      tile("Questions", numFmt.format(d.questions),
+        !d.previous.questions ? `None in the ${d.days} days before`
+          : `${diff === 0 ? "Same as" : `${diff > 0 ? "+" : "−"}${numFmt.format(Math.abs(diff))} vs`} the ${d.days} days before`),
+      tile("Couldn't answer", numFmt.format(d.no_answer), d.questions ? `${pct(d.no_answer / d.questions)} of questions` : null),
+      tile("Handed to your team", numFmt.format(d.handoff), d.questions ? `${pct(d.handoff / d.questions)} of questions` : null),
+      tile("Rated helpful", rated ? pct(d.ratings.helpful / rated) : "–",
+        rated ? `${numFmt.format(d.ratings.helpful)} of ${plural(rated, "rating")}` : "No ratings yet"),
+    );
+    box.append(hero, tiles);
+    return box;
+  }
+
+  function niceScale(max) {
+    if (max <= 4) return { top: 4, step: 1 };
+    const rough = max / 4;
+    const mag = 10 ** Math.floor(Math.log10(rough));
+    const n = rough / mag;
+    const step = (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * mag;
+    return { top: Math.ceil(max / step) * step, step };
+  }
+
+  // Stacked columns, one per day (HTML, so text stays sharp at any width). Hover or focus a day for its
+  // numbers; the table view has every value without hovering.
+  function dayChart(d) {
+    const rows = d.per_day;
+    const box = el("section", "dash-card");
+    const title = el("h2", "dash-card-title", "Questions per day");
+    title.id = "chart-title";
+    box.setAttribute("aria-labelledby", title.id);
+    const legend = el("ul", "chart-legend");
+    for (const o of OUTCOMES) {
+      const li = el("li");
+      const key = el("span", `key ${o.cls}`);
+      key.setAttribute("aria-hidden", "true");
+      li.append(key, o.name);
+      legend.append(li);
+    }
+    const totals = rows.map((r) => r.answered + r.no_answer + r.handoff);
+    const { top, step } = niceScale(Math.max(0, ...totals));
+    const chart = el("div", "chart");
+    const plot = el("div", "chart-plot");
+    for (let v = 0; v <= top; v += step) {
+      const g = el("div", "chart-grid");
+      g.style.bottom = `${(v / top) * 100}%`;
+      g.append(el("span", "chart-tick", numFmt.format(v)));
+      plot.append(g);
+    }
+    const cols = el("div", "chart-cols");
+    const tip = el("div", "chart-tip");
+    tip.hidden = true;
+    const labels = el("div", "chart-xlabels");
+    labels.setAttribute("aria-hidden", "true");
+    const every = rows.length <= 7 ? 1 : 7;
+    rows.forEach((r, i) => {
+      const col = el("div", "chart-col");
+      col.tabIndex = 0;
+      col.setAttribute("role", "img");
+      col.setAttribute("aria-label", `${longDay.format(dayOf(r.date))}: ${r.answered} answered, ${r.no_answer} couldn't answer, ${r.handoff} handed to your team`);
+      if (totals[i]) {
+        const stack = el("div", "chart-stack");
+        stack.style.height = `${(totals[i] / top) * 100}%`;
+        for (const o of OUTCOMES) {
+          if (!r[o.key]) continue;
+          const seg = el("div", `seg ${o.cls}`);
+          seg.style.flex = `${r[o.key]} 1 0px`;
+          stack.append(seg);
+        }
+        col.append(stack);
+      }
+      const show = () => {
+        tip.replaceChildren(el("p", "tip-date", longDay.format(dayOf(r.date))));
+        for (const o of [...OUTCOMES].reverse()) {
+          const line = el("p", "tip-row");
+          const key = el("span", `tip-key ${o.cls}`);
+          key.setAttribute("aria-hidden", "true");
+          line.append(key, el("strong", null, numFmt.format(r[o.key])), ` ${o.name.toLowerCase()}`);
+          tip.append(line);
+        }
+        tip.hidden = false;
+        // Beside the column, never over it: to the right, or to the left near the right edge.
+        const right = col.offsetLeft + col.offsetWidth / 2 + 16;
+        const left = col.offsetLeft + col.offsetWidth / 2 - 16 - tip.offsetWidth;
+        tip.style.left = `${right + tip.offsetWidth <= cols.offsetWidth || left < 0 ? Math.max(0, Math.min(right, cols.offsetWidth - tip.offsetWidth)) : left}px`;
+      };
+      const hide = () => { tip.hidden = true; };
+      col.addEventListener("pointerenter", show);
+      col.addEventListener("focus", show);
+      col.addEventListener("pointerleave", hide);
+      col.addEventListener("blur", hide);
+      cols.append(col);
+      const date = dayOf(r.date);
+      labels.append(el("span", "chart-x", (rows.length - 1 - i) % every === 0
+        ? (rows.length <= 7 ? weekDay : monthDay).format(date) : ""));
+    });
+    cols.append(tip);
+    plot.append(cols);
+    chart.append(plot, labels);
+
+    const table = el("table", "chart-table");
+    table.hidden = true;
+    const thead = el("thead");
+    const hr = el("tr");
+    for (const h of ["Day", ...OUTCOMES.map((o) => o.name), "Total"]) hr.append(el("th", null, h));
+    thead.append(hr);
+    const tbody = el("tbody");
+    rows.forEach((r, i) => {
+      const tr = el("tr");
+      tr.append(el("td", null, monthDay.format(dayOf(r.date))), ...OUTCOMES.map((o) => el("td", null, numFmt.format(r[o.key]))),
+        el("td", null, numFmt.format(totals[i])));
+      tbody.append(tr);
+    });
+    table.append(thead, tbody);
+    const toggle = button("Show as a table", "link-button", () => {
+      table.hidden = !table.hidden;
+      toggle.textContent = table.hidden ? "Show as a table" : "Hide the table";
+      toggle.setAttribute("aria-expanded", String(!table.hidden));
+    });
+    toggle.setAttribute("aria-expanded", "false");
+    const foot = el("p", "dash-card-foot");
+    foot.append(toggle);
+    box.append(title, legend, chart, foot, table);
+    return box;
+  }
+
+  function reviewBox(unanswered, notHelpful, missed) {
+    const box = el("section", "dash-card");
+    box.id = "review";
+    const title = el("h2", "dash-card-title", "Replies to look at");
+    box.setAttribute("aria-labelledby", "review-title");
+    title.id = "review-title";
+    box.append(title, el("p", "field-hint",
+      "From the last 90 days. Fix one by adding a document, or a word your customers use, then mark it done."));
+    if (missed) {
+      const line = el("p", "dash-card-foot");
+      line.append(`Also: ${plural(missed, "customer search", "customer searches")} found nothing in your documents. `);
+      const a = el("a", null, "See which words to add");
+      a.href = "#words";
+      line.append(a, ".");
+      box.append(line);
+    }
+    if (!unanswered.length && !notHelpful.length) {
+      box.append(el("p", "words-empty", "Nothing to look at. Replies the assistant couldn't answer, and replies customers rate not helpful, show up here."));
+      return box;
+    }
+    box.append(reviewGroup("Couldn't answer", unanswered, box), reviewGroup("Rated not helpful", notHelpful, box));
+    return box;
+  }
+
+  function reviewGroup(name, items, box) {
+    const group = el("div", "review-group");
+    const h = el("h3", null, name);
+    h.tabIndex = -1;
+    const count = el("span", `count${items.length ? "" : " is-zero"}`, String(items.length));
+    h.append(" ", count);
+    group.append(h);
+    if (!items.length) {
+      group.append(el("p", "review-none", "None."));
+      return group;
+    }
+    const list = el("ul", "review-list");
+    for (const item of items) {
+      const li = el("li", "review-item");
+      li.dataset.turn = item.turn_id;
+      li.append(el("p", "review-q", item.question ? `“${item.question}”` : "(The customer deleted their account.)"));
+      if (item.reply) {
+        const a = el("p", "review-a");
+        a.append(el("span", "review-who", "Reply: "), item.reply.length > 260 ? `${item.reply.slice(0, 260)}…` : item.reply);
+        li.append(a);
+      }
+      if (item.comment) li.append(el("p", "review-comment", `Customer's note: “${item.comment}”`));
+      const foot = el("div", "review-foot");
+      foot.append(el("p", "review-meta", `${DESK_NAMES[item.desk] || "Assistant"} · ${ago(item.created_at)}`));
+      const actions = el("div", "review-actions");
+      if (item.can_open) {
+        const open = button("Open chat", "btn-quiet btn-small", () => openChat(item.turn_id, open, box));
+        actions.append(open);
+      }
+      const done = button("Mark as done", "btn-quiet btn-small", async () => {
+        done.disabled = true;
+        const { ok, detail } = await api(`/api/v1/setup/dashboard/replies/${item.turn_id}/reviewed`, { method: "POST" });
+        if (!ok) { done.disabled = false; notice(box, detail || "Couldn't save that. Try again.", "stop", { keep: true }); return; }
+        for (const node of box.querySelectorAll(`.review-item[data-turn="${item.turn_id}"]`)) {
+          const groupNode = node.closest(".review-group");
+          node.remove();
+          const left = groupNode.querySelectorAll(".review-item").length;
+          setCount(groupNode.querySelector(".count"), left);
+          if (!left) groupNode.querySelector(".review-list").replaceWith(el("p", "review-none", "None."));
+        }
+        await refreshOverview();
+        h.focus();                     // the button is gone: keep keyboard users in this list
+      });
+      done.setAttribute("aria-label", `Mark “${(item.question || "this reply").slice(0, 60)}” as done`);
+      actions.append(done);
+      foot.append(actions);
+      li.append(foot);
+      list.append(li);
+    }
+    group.append(list);
+    return group;
+  }
+
+  async function openChat(turnId, opener, box) {
+    opener.disabled = true;
+    const { ok, data, detail } = await api(`/api/v1/setup/dashboard/replies/${turnId}/chat`).finally(() => { opener.disabled = false; });
+    if (!ok) { notice(box, detail || "Couldn't open that chat.", "stop", { keep: true }); return; }
+    const dlg = el("dialog", "chat-dialog");
+    const head = el("div", "chat-dialog-head");
+    const h = el("h2", null, `Chat with ${data.customer || "a customer"}`);
+    h.id = "chat-dialog-title";
+    dlg.setAttribute("aria-labelledby", h.id);
+    const close = button("Close", "btn-quiet btn-small", () => dlg.close());
+    head.append(h, close);
+    const log = el("ol", "chat-dialog-log");
+    data.messages.forEach((m, i) => {
+      const li = el("li", `chat-line role-${m.role}${i === data.highlight ? " is-highlight" : ""}`);
+      const who = m.role === "customer" ? (data.customer || "Customer") : m.role === "support" ? `Support team${m.author ? ` · ${m.author}` : ""}` : "Assistant";
+      li.append(el("span", "who", i === data.highlight ? `${who} · this reply` : who), m.content);
+      log.append(li);
+    });
+    dlg.append(head, log, el("p", "chat-dialog-note", "Read only. To write to this customer, open their ticket in the support console."));
+    document.body.append(dlg);
+    dlg.addEventListener("close", () => { dlg.remove(); opener.focus(); });
+    dlg.showModal();
+    close.focus();
+    dlg.querySelector(".is-highlight")?.scrollIntoView({ block: "center" });
+  }
+
+  function miniCard(title, rows, footNode) {
+    const card = el("section", "dash-card");
+    card.append(el("h2", "dash-card-title", title));
+    const dl = el("dl", "mini");
+    for (const [label, value] of rows) dl.append(el("dt", null, label), el("dd", null, value));
+    card.append(dl);
+    if (footNode) card.append(footNode);
+    return card;
+  }
+
+  function breakdown(d) {
+    const grid = el("div", "dash-grid");
+    const consoleLine = el("p", "dash-card-foot");
+    const link = el("a", null, "Open the support console");
+    link.href = "/staff";
+    consoleLine.append(link);
+    grid.append(
+      miniCard("Who answered", [
+        ["Orders & billing desk", numFmt.format(d.desks.billing_agent)],
+        ["Technical desk", numFmt.format(d.desks.technical_agent)],
+        ["General desk", numFmt.format(d.desks.general_agent)],
+        ["Your team", numFmt.format(d.handoff)],
+      ]),
+      miniCard("Refunds", [
+        ["Asked for by customers", numFmt.format(d.refunds.asked)],
+        ["Approved", `${numFmt.format(d.refunds.approved)} (${d.refunds.approved_amount})`],
+        ["Declined", numFmt.format(d.refunds.declined)],
+        ["Waiting for your team", numFmt.format(d.refunds.waiting)],
+      ], consoleLine),
+      miniCard("Safety checks", [
+        ["Messages stopped", numFmt.format(d.safety.stopped)],
+        ["Private numbers hidden", numFmt.format(d.safety.hidden_numbers)],
+        ["Replies corrected", numFmt.format(d.safety.replies_corrected)],
+      ]),
+      miniCard("Activity", [
+        ["Chats", numFmt.format(d.chats)],
+        ["Customers", numFmt.format(d.customers)],
+        ["Greetings and small talk", numFmt.format(d.small_talk)],
+        ["Typical time to answer", d.typical_reply_seconds == null ? "–" : `${d.typical_reply_seconds} s`],
+      ]),
+    );
+    return grid;
+  }
+
+  function weeklyBox(w) {
+    const box = el("section", "dash-card");
+    box.setAttribute("aria-labelledby", "weekly-title");
+    const title = el("h2", "dash-card-title", "Weekly summary email");
+    title.id = "weekly-title";
+    box.append(title, el("p", "field-hint",
+      "Every 7 days the owners get these numbers and the questions the assistant couldn't answer, by email. Weeks without questions are skipped."));
+    const row = el("label", "switch-row");
+    const sw = el("input");
+    sw.type = "checkbox";
+    sw.setAttribute("role", "switch");
+    sw.checked = w.on;
+    const status = el("span", null, w.on ? "On" : "Off");
+    row.append(sw, status);
+    const when = el("p", "dash-card-foot");
+    const next = w.last_sent ? new Date(new Date(w.last_sent).getTime() + 7 * 864e5) : null;
+    when.textContent = !w.on ? "Turned off." : next ? `Next one around ${monthDay.format(next)}.` : "The first one goes out a week after the app starts.";
+    sw.addEventListener("change", async () => {
+      sw.disabled = true;
+      const { ok, detail } = await api("/api/v1/setup/dashboard/weekly-email", { method: "PUT", body: { on: sw.checked } })
+        .finally(() => { sw.disabled = false; });
+      if (!ok) { sw.checked = !sw.checked; notice(box, detail || "Couldn't save that. Try again.", "stop", { keep: true }); return; }
+      status.textContent = sw.checked ? "On" : "Off";
+      when.textContent = sw.checked ? (next ? `Next one around ${monthDay.format(next)}.` : "The first one goes out a week after the app starts.") : "Turned off.";
+      notice(box, sw.checked ? "The weekly email is on." : "The weekly email is off.", "done", { keep: true });
+    });
+    const sendNow = button("Email me this summary now", "btn-quiet", async () => {
+      sendNow.disabled = true;
+      const { ok, data, detail } = await api("/api/v1/setup/dashboard/weekly-email/send", { method: "POST" })
+        .finally(() => { sendNow.disabled = false; });
+      if (!ok) { notice(box, detail || "Couldn't send it. Try again.", "stop", { keep: true }); return; }
+      notice(box, data.note, data.status === "sent" ? "done" : "wait", { keep: true });
+    });
+    box.append(row, when, sendNow);
     return box;
   }
 

@@ -186,11 +186,11 @@ def test_session_history(client, fake_llm):
         AIMessage(content="Let me check.", tool_calls=[{"name": "get_customer_details", "args": {}, "id": "c1"}]),
         AIMessage(content="You're on Pro."),
     ]
-    sid = client.post("/api/v1/chat", json={"message": "what plan am I on? billing"}).json()["session_id"]
-    hist = client.get(f"/api/v1/sessions/{sid}/messages").json()
-    # tool traffic and the "let me check" text that came with a tool call are left out
+    data = client.post("/api/v1/chat", json={"message": "what plan am I on? billing"}).json()
+    hist = client.get(f"/api/v1/sessions/{data['session_id']}/messages").json()
+    # tool traffic and the "let me check" text that came with a tool call are left out; the reply can be rated
     assert hist["messages"] == [{"role": "customer", "content": "what plan am I on? billing"},
-                                {"role": "assistant", "content": "You're on Pro."}]
+                                {"role": "assistant", "content": "You're on Pro.", "turn_id": data["turn_id"]}]
 
 
 def test_session_history_is_per_customer(client, fake_llm):

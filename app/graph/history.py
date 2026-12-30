@@ -67,13 +67,24 @@ def history_for_llm(messages: List[AnyMessage]) -> List[AnyMessage]:
     return earlier + list(messages[idx:])
 
 
-def current_turn_reply(messages: List[AnyMessage]) -> str:
-    """Text of the last AI message produced after the latest user message."""
+def _current_reply_message(messages: List[AnyMessage]) -> Optional[AIMessage]:
     idx = last_human_index(messages)
     for msg in reversed(messages[(idx or 0):]):
         if isinstance(msg, AIMessage) and msg.content and not is_support_update(msg):
-            return normalize_text(str(msg.content))
-    return ""
+            return msg
+    return None
+
+
+def current_turn_reply(messages: List[AnyMessage]) -> str:
+    """Text of the last AI message produced after the latest user message."""
+    msg = _current_reply_message(messages)
+    return normalize_text(str(msg.content)) if msg is not None else ""
+
+
+def current_turn_reply_id(messages: List[AnyMessage]) -> Optional[str]:
+    """The conversation memory's ID for that reply, so a rating can find it again after a reload."""
+    msg = _current_reply_message(messages)
+    return msg.id if msg is not None else None
 
 
 def transcript(messages: List[AnyMessage], limit: int = 6) -> str:
@@ -154,6 +165,8 @@ def conversation_log(messages: List[AnyMessage], with_extras: bool = False) -> L
                 pending.append(result["action_id"])
         elif isinstance(msg, AIMessage) and msg.content and not msg.tool_calls:
             entry = {"role": "assistant", "content": normalize_text(str(msg.content))}
+            if with_extras and msg.id:
+                entry["message_id"] = msg.id
             if with_extras and pending:
                 entry["action_ids"], pending = pending, []
             log.append(entry)

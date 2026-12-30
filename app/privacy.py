@@ -13,6 +13,7 @@ import logging
 from datetime import timedelta
 from typing import Dict, Iterable, List, Optional
 
+from app.business import insights
 from app.config import get_settings
 from app.database.connection import session_scope
 from app.database.models import (STAFF_ROLES, AccountLink, Business, Conversation, ConversationUpdate, Customer,
@@ -117,6 +118,7 @@ def export_customer(customer_id: str, graph) -> dict:
                  "note_from_support": a.resolution_note}
                 for a in s.query(PendingAction).filter(PendingAction.customer_id == c.id)
                 .order_by(PendingAction.created_at)],
+            "ratings": insights.export_customer(s, c.id),
         }
         chats = [(r.thread_id, r.started_at, r.last_message_at)
                  for r in s.query(Conversation).filter(Conversation.customer_id == c.id)
@@ -137,9 +139,10 @@ def delete_customer(customer_id: str, checkpointer) -> Dict[str, int]:
     """Close a customer's account and delete their personal data. Returns what was deleted.
 
     Deleted: chats, tickets and their replies, requests still waiting, email-change requests, chat updates,
-    guardrail records, email links and the record of emails sent to them. The account row stays, without a
-    name, email or password, because the business keeps past orders and payments (and decided refunds)
-    for its accounts. Raises LookupError for unknown or team accounts.
+    guardrail records, email links and the record of emails sent to them. Their questions, replies and rating
+    comments on the owner's dashboard are blanked (the counts stay, linked to nobody). The account row stays,
+    without a name, email or password, because the business keeps past orders and payments (and decided
+    refunds) for its accounts. Raises LookupError for unknown or team accounts.
     """
     with session_scope() as s:
         c = s.get(Customer, customer_id)
@@ -169,6 +172,7 @@ def delete_customer(customer_id: str, checkpointer) -> Dict[str, int]:
         s.query(ConversationUpdate).filter(ConversationUpdate.customer_id == c.id).delete(synchronize_session=False)
         s.query(GuardrailEvent).filter(GuardrailEvent.customer_id == c.id).delete(synchronize_session=False)
         s.query(AccountLink).filter(AccountLink.customer_id == c.id).delete(synchronize_session=False)
+        insights.forget_customer(s, c.id)     # dashboard counts stay; their words and the link to them go
         s.query(EmailLog).filter(EmailLog.business_id == c.business_id, EmailLog.to_address == c.email) \
             .delete(synchronize_session=False)
         c.name = "Deleted customer"
@@ -216,6 +220,7 @@ def cleanup(checkpointer, days: Optional[int] = None) -> Dict[str, int]:
                 .delete(synchronize_session=False)
             counts["missed_searches"] = s.query(MissedSearch).filter(MissedSearch.last_seen < cutoff) \
                 .delete(synchronize_session=False)
+            counts["chat_turns"] = insights.delete_old(s, cutoff)
         counts["dead_links"] = s.query(AccountLink).filter(
             AccountLink.expires_at < now - timedelta(days=DEAD_LINKS_KEPT_DAYS)).delete(synchronize_session=False)
     if any(counts.values()):

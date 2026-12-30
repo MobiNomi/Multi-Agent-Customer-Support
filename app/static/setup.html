@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Business setup</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231B2A3A'/%3E%3Crect x='7' y='8' width='4.5' height='16' rx='1.5' fill='white'/%3E%3Crect x='13.75' y='8' width='4.5' height='11' rx='1.5' fill='white'/%3E%3Crect x='20.5' y='8' width='4.5' height='7' rx='1.5' fill='white'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=2.5.0">
+  <link rel="stylesheet" href="/static/styles.css?v=2.6.0">
 </head>
 <body class="setup-page is-loading">
   <header class="topbar">
@@ -88,6 +88,7 @@
   <main id="setup-view" class="setup" hidden>
     <nav class="setup-nav" aria-label="Setup sections">
       <a href="#overview" data-section="overview">Overview</a>
+      <a href="#dashboard" data-section="dashboard">Dashboard <span class="count is-zero" id="nav-dashboard" title="Replies to look at">0</span></a>
       <a href="#profile" data-section="profile">Business profile</a>
       <a href="#knowledge" data-section="knowledge">Help documents <span class="count is-zero" id="nav-docs">0</span></a>
       <a href="#words" data-section="words">Customer words <span class="count is-zero" id="nav-words" title="Searches that found nothing">0</span></a>
@@ -96,6 +97,6 @@
     <section id="setup-main" class="setup-main" aria-live="polite"></section>
   </main>
 
-  <script src="/static/setup.js?v=2.5.0" defer></script>
+  <script src="/static/setup.js?v=2.6.0" defer></script>
 </body>
 </html>

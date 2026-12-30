@@ -4,23 +4,25 @@
 - business profile: name, assistant name, what you sell, tone, greeting, support email, currency
 - help documents: add, edit, delete, and test what the assistant finds for a question
 - customer words: word rules ("car, gari -> vehicle") and the searches that found nothing
+- dashboard: how the assistant did, replies to look at, customers' ratings, the weekly summary email
 - team: add support agents or owners, change roles, remove access
 
 Everything except sign-up needs an owner session (the staff console cookie, role "owner").
 """
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from app.api.account import base_url
-from app.api.schemas import StaffAccount
+from app.api.conversation import thread_messages
+from app.api.schemas import ConversationMessage, StaffAccount
 from app.auth import accounts
 from app.auth.dependencies import STAFF_COOKIE_NAME, get_current_owner
 from app.auth.service import AuthUser, EmailTaken, authenticate, validate_registration
 from app.auth.session import start_session
-from app.business import extract, knowledge, team, words
+from app.business import extract, insights, knowledge, team, words
 from app.business.service import (CURRENCIES, TONES, BusinessNotFound, SlugTaken, create_business, get_profile,
                                   update_profile, validate_slug)
 from app.config import get_settings
@@ -53,6 +55,7 @@ class SetupProgress(BaseModel):
     profile_done: bool = Field(description="The owner described the business and set a greeting.")
     email_confirmed: bool = Field(True, description="The owner confirmed their email, so the help page is open.")
     missed_searches: int = Field(0, description="Customer searches that found nothing and still do.")
+    to_review: int = Field(0, description="Replies that couldn't answer or were rated not helpful, not yet looked at.")
 
 
 class SetupOverview(BaseModel):
@@ -186,6 +189,82 @@ class MissedList(BaseModel):
     days: int = words.MISSED_DAYS
 
 
+class OutcomeCounts(BaseModel):
+    questions: int = Field(description="Messages that asked something: answered + no_answer + handoff.")
+    answered: int = Field(description="Answered from the documents or the customer's records, or a change prepared.")
+    no_answer: int = Field(description="Searched, but had nothing to answer with.")
+    handoff: int = Field(description="Passed to a person.")
+    blocked: int = Field(description="Stopped by a safety check.")
+    small_talk: int
+    answered_share: Optional[float] = Field(description="answered / questions, 0 to 1. Empty with no questions.")
+
+
+class DayCounts(BaseModel):
+    date: str
+    answered: int
+    no_answer: int
+    handoff: int
+
+
+class RefundCounts(BaseModel):
+    asked: int = Field(description="Refunds customers confirmed in the period.")
+    approved: int
+    approved_amount: str
+    declined: int
+    waiting: int = Field(description="Still waiting for a team member.")
+
+
+class WeeklyEmailState(BaseModel):
+    on: bool
+    last_sent: Optional[str] = Field(description="When the last one was sent (or the weekly clock started).")
+
+
+class Dashboard(OutcomeCounts):
+    days: int
+    from_: str = Field(alias="from")
+    to: str
+    previous: OutcomeCounts = Field(description="The same numbers for the period just before, for comparison.")
+    chats: int
+    customers: int
+    typical_reply_seconds: Optional[float] = Field(description="Median time to answer a question.")
+    ratings: Dict[str, int] = Field(description='{"helpful": n, "not_helpful": n} for replies in the period.')
+    per_day: List[DayCounts]
+    desks: Dict[str, int] = Field(description="Questions per desk: billing_agent, technical_agent, general_agent.")
+    refunds: RefundCounts
+    safety: Dict[str, int] = Field(description="stopped, hidden_numbers, replies_corrected.")
+    to_review: Dict[str, int] = Field(description="unanswered, not_helpful: replies in the period not yet looked at.")
+    missed_searches: int
+    weekly_email: WeeklyEmailState
+
+    model_config = {"populate_by_name": True}
+
+
+class ReviewItem(BaseModel):
+    turn_id: int
+    question: str
+    reply: str
+    desk: Optional[str]
+    created_at: Optional[str]
+    comment: Optional[str] = Field(description="The customer's note with a thumbs down.")
+    can_open: bool = Field(description="False once the chat itself was deleted.")
+
+
+class TurnChat(BaseModel):
+    customer: Optional[str]
+    messages: List[ConversationMessage]
+    highlight: Optional[int] = Field(description="Index of the reply this was about.")
+
+
+class WeeklyEmailSetting(BaseModel):
+    on: bool
+
+
+class SummarySent(BaseModel):
+    to: str
+    status: str
+    note: str
+
+
 class Member(BaseModel):
     id: str
     name: str
@@ -237,7 +316,8 @@ def _progress(business_id: str, profile) -> SetupProgress:
         customers = s.query(Customer).filter(Customer.business_id == business_id, Customer.role == "customer").count()
     return SetupProgress(documents=docs, team_members=members, customers=customers,
                          profile_done=bool(profile.about and profile.greeting), email_confirmed=profile.is_open,
-                         missed_searches=words.open_count(business_id))
+                         missed_searches=words.open_count(business_id),
+                         to_review=insights.open_review_count(business_id))
 
 
 def _bad(exc: Exception, status: int = 422):
@@ -495,6 +575,76 @@ def dismiss_missed(miss_id: int, owner: AuthUser = Depends(get_current_owner)):
 def dismiss_all_missed(owner: AuthUser = Depends(get_current_owner)):
     words.dismiss_all(owner.business_id)
     return Response(status_code=204)
+
+
+# ---------- dashboard ----------
+
+@router.get("/dashboard", response_model=Dashboard, response_model_by_alias=True)
+def dashboard(days: int = Query(7, description="7, 30 or 90"),
+              tz: int = Query(0, ge=-14 * 60, le=14 * 60, description="Your time zone's offset from UTC in minutes "
+                                                                     "(Pakistan: 300), so days start at your midnight."),
+              owner: AuthUser = Depends(get_current_owner)):
+    """How the assistant did in the last 7, 30 or 90 days, with the period before for comparison. Counting
+    starts from version 2.6: earlier chats aren't in it."""
+    if days not in insights.PERIODS:
+        _bad(ValueError("days must be 7, 30 or 90."))
+    return insights.summary(owner.business_id, days, tz)
+
+
+@router.get("/dashboard/replies", response_model=List[ReviewItem])
+def replies_to_review(kind: Literal["unanswered", "not_helpful"], owner: AuthUser = Depends(get_current_owner)):
+    """Replies from the last 90 days that couldn't answer (`unanswered`) or that customers rated not helpful
+    (`not_helpful`), newest first, until marked as looked at."""
+    return insights.to_review(owner.business_id, kind)
+
+
+@router.post("/dashboard/replies/{turn_id}/reviewed", status_code=204)
+def reply_reviewed(turn_id: int, owner: AuthUser = Depends(get_current_owner)):
+    try:
+        insights.mark_reviewed(owner.business_id, turn_id)
+    except insights.NotFound as exc:
+        _bad(exc, 404)
+    return Response(status_code=204)
+
+
+@router.get("/dashboard/replies/{turn_id}/chat", response_model=TurnChat)
+def reply_chat(turn_id: int, request: Request, owner: AuthUser = Depends(get_current_owner)):
+    """The whole chat a reply came from, with that reply marked."""
+    try:
+        thread_id, message_id = insights.turn_thread(owner.business_id, turn_id)
+    except insights.NotFound as exc:
+        _bad(exc, 404)
+    log, _ = thread_messages(request.app.state.graph, thread_id)
+    highlight = next((i for i, m in enumerate(log) if message_id and m.get("message_id") == message_id), None)
+    with session_scope() as s:
+        c = s.get(Customer, thread_id.split(":", 1)[0])
+        name = c.name if c is not None and c.business_id == owner.business_id else None
+    return TurnChat(customer=name, messages=log, highlight=highlight)
+
+
+@router.put("/dashboard/weekly-email", status_code=204)
+def weekly_email_setting(body: WeeklyEmailSetting, owner: AuthUser = Depends(get_current_owner)):
+    """Turn the weekly summary email on or off for all the business's owners."""
+    insights.set_weekly_email(owner.business_id, body.on)
+    return Response(status_code=204)
+
+
+@router.post("/dashboard/weekly-email/send", response_model=SummarySent)
+def send_summary_now(request: Request, owner: AuthUser = Depends(get_current_owner)):
+    """Email this week's summary to yourself now (3 an hour), to see what it looks like."""
+    if not insights.can_receive(owner.email):
+        _bad(ValueError(f"{owner.email} is a demo address that can't receive email. Sign in with an owner "
+                        "account that uses your real email address to try this."), 409)
+    allowed, retry_after = request.app.state.summary_email_limiter.hit(owner.id)
+    if not allowed:
+        raise HTTPException(status_code=429, detail=f"You've sent this 3 times in the last hour. Try again in "
+                                                    f"{max(1, retry_after // 60)} minutes.",
+                            headers={"Retry-After": str(retry_after)})
+    status = send(insights.weekly_email(owner.business_id, owner.email, owner.name, base_url(request)))
+    note = {"sent": f"Sent to {owner.email}. It can take a minute to arrive; check spam too.",
+            "logged": "Not sent: EMAIL_BACKEND is console, so it was written to the outbox at /dev/outbox instead.",
+            }.get(status, "Sending failed. The server log says why; check your email settings.")
+    return SummarySent(to=owner.email, status=status, note=note)
 
 
 # ---------- team ----------

@@ -11,7 +11,7 @@ from app import privacy
 from app.business import knowledge, words
 from app.database import connection
 from app.database.connection import session_scope
-from app.database.models import Business, MissedSearch, SearchWord, utcnow_naive
+from app.database.models import MissedSearch, SearchWord, utcnow_naive
 from app.database.seed import STORE_ID, ensure_demo_words
 from app.main import app
 from app.rag.chunking import chunk_documents

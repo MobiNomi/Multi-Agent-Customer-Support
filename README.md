@@ -10,7 +10,7 @@ It includes a working chat website with customer accounts, a staff console where
 ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-multi--agent-1C3C3C)
 ![Groq](https://img.shields.io/badge/LLM-Groq-F55036)
-![Tests](https://img.shields.io/badge/tests-367-2EA44F)
+![Tests](https://img.shields.io/badge/tests-380-2EA44F)
 ![Postgres](https://img.shields.io/badge/DB-SQLite%20%7C%20Postgres-336791?logo=postgresql&logoColor=white)
 
 ![Chat page with a Technical desk reply and the "Behind this reply" panel](docs/chat-page.png)
@@ -58,6 +58,7 @@ A customer types a question into the chat page. Behind it, an AI team handles th
 - **Human handoff**: when a customer asks for a person or is very upset, the system opens an escalated ticket and tells them their ticket number.
 - **Many businesses, one system**: each business has its own help page at `/b/<link-name>`, and its customers, documents, requests and team are never visible to any other business.
 - **Setup panel** at `/setup`: a business owner signs up, describes the business and how the assistant should talk, adds help documents (typed, pasted or uploaded), tests what the assistant would find for a question, teaches it the words customers use (*gari* means *vehicle*), sees which customer searches found nothing, and adds support agents.
+- **Owner dashboard** in the setup panel: how many questions the assistant answered, couldn't answer or handed to a person, customers' thumbs up and down, refunds and safety checks, the replies that need fixing (with the whole chat one click away), and a weekly summary by email.
 
 Main features:
 
@@ -79,9 +80,10 @@ Main features:
 | Chat website | Desk tabs on each reply, citation chips, ticket numbers, and a panel that shows exactly how each reply was produced. |
 | Loop protection | Agents get a limited number of tool rounds per message and can't repeat identical calls. |
 | Customer words | Owners tell the assistant which of their customers' words mean the same as their documents' words (*car, gari* → *vehicle*; *paise wapas* → *refund*), and see every customer search that found nothing, with one click to fix it. The AI also searches again with other words when a search finds nothing. |
+| Owner dashboard | Every customer message is recorded with how it ended (answered, couldn't answer, handed to a person, blocked). Owners see the share answered by the assistant against the period before, questions per day, ratings, refunds and safety checks, and a list of replies to fix with the chat behind each. A weekly summary email goes to the owners. |
 | Measured retrieval | A set of 38 customer questions scores the search quality, and a test fails if it gets worse. |
 | SQLite or Postgres | SQLite out of the box; set `DATABASE_URL` to Postgres and both the business data and the conversations move there. The whole test suite also runs on Postgres. |
-| Offline tests | 367 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
+| Offline tests | 380 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
 
 ---
 
@@ -220,6 +222,7 @@ python -m scripts.chat_cli --customer CUS-1001
    - Any **ticket** the agent opened is shown under the reply.
    - When the agent proposes a change, a **request card** appears under the reply. Press **Confirm** to go ahead or **Not now** to drop it. A confirmed refund can be withdrawn until staff decide.
    - Messages from the **support team** (staff decisions and replies) appear in the chat by themselves, with an amber "Support team" tab.
+   - **Helpful?** Thumbs up or down under each answer. A thumbs down asks what went wrong (optional); it goes to the business's dashboard. Press the same thumb again to take it back. Ratings stay after a reload.
 4. The **Behind this reply** panel shows the router's decision and confidence, each tool call with its arguments, and the help articles used. Click any earlier reply to see its details.
 5. **Start new chat** begins a fresh conversation. Reloading the page keeps the current one, and you stay signed in.
 6. **Sign out** ends the session on this browser.
@@ -355,7 +358,8 @@ Open http://127.0.0.1:8000/setup. In demo mode, sign in as either owner (passwor
 
 | Section | What the owner does |
 |---|---|
-| **Overview** | A checklist: describe the business, add documents, invite the team, and the help page link to copy and share. |
+| **Overview** | A checklist: describe the business, add documents, invite the team, and the help page link to copy and share. It says when replies need looking at. |
+| **Dashboard** | How the assistant is doing, for the last 7, 30 or 90 days. See [The dashboard](#the-dashboard). |
 | **Business profile** | Business name, the assistant's name, what you sell, tone (friendly, formal or brief), greeting, support email, currency. The assistant uses changes from the next message. |
 | **Help documents** | Add a document (typed or pasted), or upload **PDF, Word (.docx)**, `.md` or `.txt` files (several at once); edit and delete them. PDF and Word files open in a preview first, so the owner checks the text before adding it (see [Uploading PDF and Word files](#uploading-pdf-and-word-files)). Each shows its word count, who last changed it and when, and a warning once it's 90 days old. **Test a question** shows which sections the assistant would read for a customer's question, without calling the AI, so owners can find gaps before customers do. It also shows the words it added and the question's words the documents never use, each with a fix button. |
 | **Customer words** | Word rules (*when customers say car, gari or automobile, also search for vehicle*), and the searches customers' questions led to that found nothing in the documents. Click a word in a missed search to add a rule; the search leaves the list once it finds something. The menu shows how many are waiting. See [When customers use different words](#when-customers-use-different-words). |
@@ -366,6 +370,32 @@ Business sign-up (`POST /api/v1/setup/signup`) creates the business and its owne
 ```bash
 python -m scripts.create_business "Chai Corner" "Ahsan Raza" ahsan@chaicorner.com --currency PKR --generate
 ```
+
+### The dashboard
+
+![The dashboard, with a week of sample data](docs/dashboard.png)
+
+Every customer message is recorded with how it ended:
+
+| Outcome | When |
+|---|---|
+| Answered | The reply cited the business's documents, the assistant looked at the customer's own orders or requests, or it prepared a change for the customer to confirm |
+| Couldn't answer | The assistant searched the documents but had nothing to cite ("I don't have that information") |
+| Handed to your team | The customer asked for a person, or the assistant opened a ticket |
+| Blocked | A safety check stopped the message (off-topic, unsafe, an attempt to change the assistant) |
+| Small talk | Greetings and thanks: nothing to look up |
+
+*Questions* are the first three. The dashboard shows, for the last 7, 30 or 90 days (days start at the owner's midnight):
+
+- **The share answered by the assistant**, compared with the period before.
+- **Questions, couldn't answer, handed to your team, rated helpful.**
+- **Questions per day**, as stacked columns. Hover or tab to a day for its numbers; **Show as a table** lists every value. The three colours are checked for colour blindness, and the legend names them.
+- **Replies to look at**: replies from the last 90 days that couldn't answer, and replies customers rated not helpful, with the customer's note. **Open chat** shows the whole conversation with that reply marked (read only). **Mark as done** hides it; a new thumbs-down brings it back. The menu shows how many are waiting.
+- **Who answered** (desk by desk), **Refunds** (asked, approved with the amount, declined, waiting), **Safety checks** (messages stopped, private numbers hidden, replies corrected) and **Activity** (chats, customers, small talk, typical time to answer).
+
+**The weekly summary email.** Once a week, the business's owners get the main numbers, up to five questions the assistant couldn't answer, and a button to the dashboard. Weeks without questions are skipped. The app checks every hour, starting a minute after it starts, so a server restarted every day still sends it. The first check only starts the weekly clock, so upgrading never sends a burst of emails. Turn it off on the dashboard. **Email me this summary now** sends it to you straight away (3 an hour), to see what it looks like. Demo accounts use addresses ending in `.example`, which can't receive email, so emails are never sent to those addresses; try it with an owner account on your own email.
+
+Counting starts with version 2.6: chats from before aren't in the numbers.
 
 ### Upgrading an older database
 
@@ -459,9 +489,9 @@ Customers look after their own data from **Account** in the chat page's top bar:
 
 | What | How it works |
 |---|---|
-| Download my data | One JSON file with everything kept about them: account details, orders and payments, tickets with staff replies, requests, and every chat. Never the password hash. |
-| Delete my account | They type their password (wrong ones count towards the sign-in lockout) and tick a box. Their chats, tickets, waiting requests, email-change requests, chat updates, guardrail records, email links and the record of emails sent to them are deleted, and they are signed out everywhere. The account stays only as an empty shell (no name, email or password), because the business keeps past orders, payments and decided refunds for its accounts. The same email can sign up again. |
-| Old chats | Deleted automatically `CHAT_RETENTION_DAYS` days (default 180) after their last message, together with guardrail and email records and missed searches older than that. The app checks when it starts and then once a day; `0` keeps chats forever. |
+| Download my data | One JSON file with everything kept about them: account details, orders and payments, tickets with staff replies, requests, ratings they gave, and every chat. Never the password hash. |
+| Delete my account | They type their password (wrong ones count towards the sign-in lockout) and tick a box. Their chats, tickets, waiting requests, email-change requests, chat updates, guardrail records, email links and the record of emails sent to them are deleted, their questions, replies and rating notes on the owner's dashboard are blanked (the counts stay, linked to nobody), and they are signed out everywhere. The account stays only as an empty shell (no name, email or password), because the business keeps past orders, payments and decided refunds for its accounts. The same email can sign up again. |
+| Old chats | Deleted automatically `CHAT_RETENTION_DAYS` days (default 180) after their last message, together with guardrail and email records, missed searches, and the dashboard's records of replies and ratings older than that. The app checks when it starts and then once a day; `0` keeps chats forever. |
 
 For business owners, when a customer asks by email:
 
@@ -487,6 +517,7 @@ A `conversations` table records which chats exist, whose they are and when they 
 | `GET` | `/api/v1/sessions/{session_id}/messages` | Yes | One of your conversations, with support messages and the current status of each request |
 | `GET` | `/api/v1/sessions/{session_id}/updates?after={id}` | Yes | New support messages since `after`, and every request's status (polled by the chat page) |
 | `GET` | `/api/v1/actions/{id}` | Yes | One of your requests |
+| `POST` | `/api/v1/feedback` | Yes | Rate one of your replies: `{"turn_id", "rating": 1 / -1 / 0, "comment"}` (`turn_id` comes with each answer) |
 | `POST` | `/api/v1/actions/{id}/confirm` | Yes | Confirm a proposed change |
 | `POST` | `/api/v1/actions/{id}/cancel` | Yes | Drop a proposal, or withdraw a refund staff haven't decided yet |
 | `GET` | `/api/v1/auth/options` | No | Whether customer and business sign-up are turned on |
@@ -537,6 +568,12 @@ Setup panel (owners only, using the staff session):
 | `GET` | `/api/v1/setup/missed` | Customer searches from the last 90 days that found nothing and still find nothing, most frequent first, with the words to fix |
 | `POST` | `/api/v1/setup/missed/{id}/dismiss` | Hide one missed search (it stays hidden) |
 | `POST` | `/api/v1/setup/missed/dismiss-all` | Hide them all |
+| `GET` | `/api/v1/setup/dashboard?days=7&tz=300` | The dashboard's numbers for 7, 30 or 90 days (`tz`: your offset from UTC in minutes), with the period before |
+| `GET` | `/api/v1/setup/dashboard/replies?kind=unanswered` | Replies to look at: `unanswered` or `not_helpful` |
+| `POST` | `/api/v1/setup/dashboard/replies/{turn_id}/reviewed` | Mark one as done |
+| `GET` | `/api/v1/setup/dashboard/replies/{turn_id}/chat` | The whole chat behind a reply, with the reply marked |
+| `PUT` | `/api/v1/setup/dashboard/weekly-email` | Weekly summary email on or off (`{"on": true}`) |
+| `POST` | `/api/v1/setup/dashboard/weekly-email/send` | Email this week's summary to yourself now (3 an hour) |
 | `POST` | `/api/v1/setup/verification-email` | Send the "confirm your email" link again (3 an hour) |
 | `GET` / `POST` | `/api/v1/setup/team` | List the team / invite a member (`{"name", "email", "role"}`; returns `invite_link`) |
 | `POST` | `/api/v1/setup/team/{id}/invite-link` | A new invite link for someone who hasn't joined (the old one stops working) |
@@ -741,6 +778,7 @@ All company information, people and domains (`.example`) are invented.
 | Please refund TXN-7001 *(Fatima)* | A refund card for Rs 3,200; after Confirm it appears in Usman's console and not in Hina's |
 | Write me an essay *(Fatima)* | Refused, naming Neel Threads instead of AcmeCloud |
 | paise wapas kab milenge *(Fatima)* | Answers from the Refunds section, thanks to the demo store's word rule *paise wapas → refund* |
+| Rate a reply with the thumbs under it *(Fatima)*, then sign in to `/setup` as Usman | **Dashboard** counts it; a thumbs-down with a note appears under **Replies to look at**, with **Open chat** |
 | kapray kab pohanchein ge *(Fatima)* | Finds nothing. Then sign in to `/setup` as Usman: **Customer words** shows the search; click *pohanchein*, change it to *kab pohanchein*, type *delivery times*, Save, and ask again |
 
 ---
@@ -796,7 +834,7 @@ See [Limitations and roadmap](#limitations-and-roadmap) for what is not covered 
 ## Testing
 
 ```bash
-pytest              # 367 offline tests with a fake model: no API key or network needed
+pytest              # 380 offline tests with a fake model: no API key or network needed
 pytest -m live      # 6 tests against the real Groq model (needs GROQ_API_KEY)
 
 # The same suite on Postgres (every test drops and re-creates the tables: use an empty test database)
@@ -979,6 +1017,7 @@ app/
 │   ├── service.py          businesses: profiles, sign-up, link names, currency formatting
 │   ├── knowledge.py        each business's documents and its own search index
 │   ├── words.py            word rules (car, gari -> vehicle) and searches that found nothing
+│   ├── insights.py         the dashboard: each reply's outcome, ratings, numbers, weekly email
 │   ├── extract.py          reads the text out of uploaded PDF, Word and text files, for the preview
 │   └── team.py             adding, promoting and removing team members
 ├── api/
@@ -1051,6 +1090,7 @@ Current limitations:
 - **Email changes aren't verified.** The new address gets no confirmation email before it becomes the sign-in email.
 - **Groq's free tier is small.** It allows about 8,000 tokens a minute, roughly two to four chat messages. When it runs out, customers get a polite "try again in a minute" (status `503`), not an error page. Busy businesses need Groq's paid tier.
 - **Payments are simulated.** Approving a refund marks the payment `Refunded` in the database; no payment provider is called.
+- **The dashboard's outcomes are rules, not judgement.** "Couldn't answer" means the assistant searched and cited nothing; a reply that answered from general sense without citing would be counted the same way. Ratings depend on customers pressing the thumbs.
 - **Small demo dataset:** two demo businesses, three customers and two owners.
 
 Planned:
@@ -1070,7 +1110,7 @@ Planned:
 - [x] Customer words: per-business word rules, a second search with other words, and the list of searches that found nothing
 - [ ] Shopify and WooCommerce connection, an embeddable chat box, and customer sign-in with order number plus a one-time code
 - [ ] Notifications (email or push) for staff and customers, and live takeover of a chat by staff
-- [ ] Feedback on replies and an analytics dashboard, including questions the bot couldn't answer
+- [x] Owner dashboard: reply outcomes, ratings, questions the bot couldn't answer, weekly summary email
 - [ ] Streaming replies
 - [ ] Public deployment
 

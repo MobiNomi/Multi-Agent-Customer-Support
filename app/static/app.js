@@ -10,6 +10,11 @@
     human_escalation: { name: "Support team", key: "human" },
     guardrail:        { name: "Safety",       key: "guard" },
   };
+  // Thumbs icons (outline, 24px grid), drawn with the text colour.
+  const ICON = {
+    up: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 11v10H4a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3Zm0 0 4-8a3 3 0 0 1 3 3v4h5.3a2 2 0 0 1 2 2.3l-1.2 7.4A2 2 0 0 1 18.1 21H7"/></svg>',
+    down: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M17 13V3h3a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-3Zm0 0-4 8a3 3 0 0 1-3-3v-4H4.7a2 2 0 0 1-2-2.3l1.2-7.4A2 2 0 0 1 5.9 3H17"/></svg>',
+  };
   const MASKED_WORDS = {
     card_masked: "card number", cnic_masked: "CNIC number", password_masked: "password",
     cvv_masked: "card security code", iban_masked: "bank account number",
@@ -193,6 +198,7 @@
     if (meta) bubble.append(meta);
     article.append(bubble);
     for (const action of data.actions || []) article.append(actionCard(action));
+    if (data.turn_id) article.append(ratingRow(data));
     if (data.assigned_agent) {   // replies with routing details can be opened in the panel
       replyData.set(article, data);
       article.classList.add("has-details");
@@ -205,6 +211,95 @@
     els.log.append(article);
     scrollDown();
     return article;
+  }
+
+  // "Helpful?" with thumbs up and down. A thumbs down asks what went wrong (optional); it goes to the
+  // business's team, on their dashboard. Pressing the same thumb again takes the rating back.
+  function ratingRow(data) {
+    const row = el("div", "rate");
+    const label = el("span", "rate-label", "Helpful?");
+    const status = el("span", "rate-status");
+    status.setAttribute("role", "status");
+    const slot = el("div", "rate-why-slot");
+    let current = data.rating ?? null;
+    const thumb = (kind, name) => {
+      const b = el("button", "rate-btn");
+      b.type = "button";
+      b.innerHTML = ICON[kind];
+      b.setAttribute("aria-label", name);
+      b.title = name;
+      return b;
+    };
+    const up = thumb("up", "Helpful");
+    const down = thumb("down", "Not helpful");
+    const paint = () => {
+      up.setAttribute("aria-pressed", String(current === 1));
+      down.setAttribute("aria-pressed", String(current === -1));
+    };
+    async function send(rating, comment) {
+      up.disabled = down.disabled = true;
+      try {
+        const res = await fetch(`${API}/api/v1/feedback`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ turn_id: data.turn_id, rating, comment: comment || null }),
+        });
+        if (res.status === 401) { showLogin("Your session has ended. Sign in again to continue."); return false; }
+        if (!res.ok) { status.textContent = "Couldn't save that. Try again."; return false; }
+        return true;
+      } catch {
+        status.textContent = "Couldn't reach the server. Try again.";
+        return false;
+      } finally {
+        up.disabled = down.disabled = false;
+      }
+    }
+    function whyForm() {
+      const form = el("form", "rate-why");
+      const input = el("input");
+      input.type = "text";
+      input.maxLength = 500;
+      input.placeholder = "What went wrong? (optional)";
+      input.setAttribute("aria-label", "What went wrong? (optional)");
+      const go = el("button", "rate-send", "Send");
+      go.type = "submit";
+      const skip = el("button", "rate-skip", "Skip");
+      skip.type = "button";
+      skip.addEventListener("click", () => { slot.replaceChildren(); status.textContent = "Thanks for telling us."; down.focus(); });
+      const team = (state.business && state.business.name) || "support";
+      form.append(input, go, skip, el("p", "rate-hint", `Goes to the ${team} team, to improve the answers.`));
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!input.value.trim()) { skip.click(); return; }
+        if (await send(-1, input.value.trim())) {
+          slot.replaceChildren();
+          status.textContent = "Thanks, that helps the team fix it.";
+          down.focus();
+        }
+      });
+      return form;
+    }
+    up.addEventListener("click", async () => {
+      const next = current === 1 ? 0 : 1;
+      if (!(await send(next))) return;
+      current = next || null;
+      paint();
+      slot.replaceChildren();
+      status.textContent = current ? "Thanks!" : "";
+    });
+    down.addEventListener("click", async () => {
+      const next = current === -1 ? 0 : -1;
+      if (!(await send(next))) return;
+      current = next || null;
+      paint();
+      status.textContent = "";
+      slot.replaceChildren(...(current === -1 ? [whyForm()] : []));
+      slot.querySelector("input")?.focus();
+    });
+    paint();
+    row.append(label, up, down, status);
+    const wrap = el("div", "rate-wrap");
+    wrap.append(row, slot);
+    return wrap;
   }
 
   function selectReply(article) {
@@ -602,7 +697,8 @@
               }
               const details = saved.find((d) => d.response === m.content);
               // Request cards always come from the server, so they show the current status.
-              const article = addBotMessage({ ...(details || { response: m.content }), actions: m.actions || [] }, { isNew: false });
+              const article = addBotMessage({ ...(details || { response: m.content }), actions: m.actions || [],
+                                             turn_id: m.turn_id || null, rating: m.rating ?? null }, { isNew: false });
               if (details) last = article;
             }
             state.lastUpdateId = Math.max(state.lastUpdateId, data.last_update_id || 0);

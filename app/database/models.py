@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
-from sqlalchemy import (Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint,
-                        event)
+from sqlalchemy import (Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text,
+                        UniqueConstraint, event, true)
 from sqlalchemy.orm import Session, declarative_base, relationship
 
 Base = declarative_base()
@@ -31,6 +31,8 @@ class Business(Base):
     currency = Column(String, nullable=False, default="USD")  # USD, PKR, ...
     knowledge_version = Column(Integer, nullable=False, default=0)  # bumped on every document change
     verified_at = Column(DateTime, nullable=True)            # owner confirmed their email; the help page is open
+    weekly_email = Column(Boolean, nullable=False, default=True, server_default=true())  # weekly summary email
+    weekly_email_at = Column(DateTime, nullable=True)        # when the last one went out (or the clock started)
     created_at = Column(DateTime, default=utcnow_naive)
     updated_at = Column(DateTime, default=utcnow_naive)
 
@@ -81,6 +83,40 @@ class MissedSearch(Base):
     first_seen = Column(DateTime, default=utcnow_naive)
     last_seen = Column(DateTime, default=utcnow_naive, index=True)
     dismissed_at = Column(DateTime, nullable=True)           # the owner hid it; it stays hidden
+
+
+class ChatTurn(Base):
+    """One customer message and how the assistant handled it, for the owner's dashboard (app/business/
+    insights.py). The question and reply are short copies, kept and deleted like the chat they come from."""
+    __tablename__ = "chat_turns"
+    __table_args__ = (Index("ix_chat_turns_business_created", "business_id", "created_at"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    business_id = Column(String, ForeignKey("businesses.id"), nullable=False)
+    customer_id = Column(String, nullable=True, index=True)  # emptied when the customer deletes their account
+    thread_id = Column(String, nullable=True, index=True)
+    message_id = Column(String, nullable=True, index=True)   # the reply's ID in the conversation memory
+    created_at = Column(DateTime, default=utcnow_naive)
+    desk = Column(String, nullable=True)                     # billing_agent, ..., human_escalation, guardrail
+    outcome = Column(String, nullable=False)                 # answered, action, no_answer, handoff, blocked, chat
+    duration_ms = Column(Integer, nullable=True)
+    question = Column(Text, nullable=True)                   # with card numbers etc. already hidden
+    reply = Column(Text, nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)            # the owner marked it as looked at
+
+
+class ReplyFeedback(Base):
+    """A customer's thumbs up (1) or down (-1) on one reply, with an optional comment."""
+    __tablename__ = "reply_feedback"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    turn_id = Column(Integer, ForeignKey("chat_turns.id"), nullable=False, unique=True)
+    business_id = Column(String, ForeignKey("businesses.id"), nullable=False, index=True)
+    customer_id = Column(String, nullable=True, index=True)
+    rating = Column(Integer, nullable=False)
+    comment = Column(String, nullable=True)
+    created_at = Column(DateTime, default=utcnow_naive)
+    updated_at = Column(DateTime, default=utcnow_naive, index=True)
 
 
 def _business_fk():
