@@ -146,7 +146,7 @@ async def _background_jobs(checkpointer) -> None:
 app = FastAPI(
     title="Multi-Agent Customer Support System",
     description="Customer support API powered by LangGraph and Groq.",
-    version="2.7.0",
+    version="2.7.1",
     lifespan=lifespan,
 )
 

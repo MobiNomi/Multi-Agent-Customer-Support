@@ -84,17 +84,17 @@ def html_body(email: Email) -> Optional[str]:
             url = html.escape(email.action_url, quote=True)
             label = html.escape(email.action_label or "Open the link")
             parts.append(
-                f'<p style="margin:24px 0"><a href="{url}" style="background:#2f54eb;color:#ffffff;'
+                f'<p style="margin:24px 0"><a href="{url}" style="background:#2e3339;color:#ffffff;'
                 f'text-decoration:none;padding:12px 22px;border-radius:6px;font-weight:600;display:inline-block">'
                 f'{label}</a></p>'
                 f'<p style="font-size:13px;color:#5a6070">Button not working? Copy this address into your browser:'
-                f'<br><a href="{url}" style="color:#2f54eb;word-break:break-all">{url}</a></p>')
+                f'<br><a href="{url}" style="color:#2e3339;word-break:break-all">{url}</a></p>')
         elif para.startswith("Testing note:"):
             parts.append(f'<p style="font-size:13px;color:#995c00;background:#fbf0dc;padding:10px 12px;'
                          f'border-radius:6px">{html.escape(para)}</p>')
         else:
             parts.append("<p>" + html.escape(para).replace("\n", "<br>") + "</p>")
-    return ('<!DOCTYPE html><html><body style="margin:0;padding:24px;background:#f3f5fa">'
+    return ('<!DOCTYPE html><html><body style="margin:0;padding:24px;background:#f4f5f7">'
             '<div style="max-width:520px;margin:0 auto;background:#ffffff;padding:28px;border-radius:10px;'
             'font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.55;color:#1b1e27">'
             + "".join(parts) + "</div></body></html>")

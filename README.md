@@ -224,7 +224,7 @@ python -m scripts.chat_cli --customer CUS-1001
    Each business's page has its own name, greeting and suggested questions, and the owner chooses which of the first two ways it offers.
 2. Click a suggested question or type your own. Press Enter to send, Shift+Enter for a new line.
 3. Read the reply:
-   - The **coloured tab** shows which desk answered: green Orders & billing, violet Technical, teal General, amber Support team (human handoff).
+   - The **coloured tab** shows which desk answered: green Orders & billing, purple Technical, teal General, amber Support team (human handoff), gray Safety.
    - **Citation chips** show which document section each fact came from.
    - Any **ticket** the agent opened is shown under the reply.
    - When the agent proposes a change, a **request card** appears under the reply. Press **Confirm** to go ahead or **Not now** to drop it. A confirmed refund can be withdrawn until staff decide.
@@ -1106,7 +1106,7 @@ app/
 │   └── service.py          sending email (console outbox, SMTP, Resend or Brevo) and plain-language errors
 └── static/                 chat page (index.html, app.js), staff console (staff.html, staff.js),
                             setup panel (setup.html, setup.js), account page (account.html, account.js),
-                            styles.css, fonts/
+                            styles.css (a graphite theme: every colour is a variable at the top), fonts/
 knowledge/                  AcmeCloud's starter documents (and the retrieval evals' source)
 demo_data/neel-threads/     the demo store's starter documents
 evals/                      retrieval question set, red-team messages
