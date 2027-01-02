@@ -311,7 +311,8 @@ def test_a_new_business_can_sign_up_and_is_ready_to_set_up(anon):
     assert data["email_confirmation_needed"] is True
     overview = anon.get("/api/v1/setup/business").json()            # signed in by the staff cookie
     assert overview["progress"] == {"documents": 0, "team_members": 1, "customers": 0, "profile_done": False,
-                                    "email_confirmed": False, "missed_searches": 0, "to_review": 0}
+                                    "email_confirmed": False, "missed_searches": 0, "to_review": 0,
+                                    "orders": 0}
     info = anon.get("/api/v1/businesses/chai-corner").json()
     assert info["bot_name"] == "Support assistant" and info["open"] is False
 

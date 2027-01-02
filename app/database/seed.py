@@ -86,12 +86,16 @@ def _store_rows():
     b = STORE_ID
     return [
         Customer(id="CUS-2001", business_id=b, name="Fatima Noor", email="fatima@example.com", plan="Customer",
-                 password_hash=pw),
+                 phone="+923001234567", password_hash=pw),
         Customer(id=DEMO_STORE_OWNER["id"], business_id=b, name=DEMO_STORE_OWNER["name"],
                  email=DEMO_STORE_OWNER["email"], plan="Staff", role="owner", password_hash=pw),
         # A cash-on-delivery order still being packed (nothing paid yet), and a delivered card order.
-        Order(id="ORD-2001", business_id=b, customer_id="CUS-2001", amount=4500.00, status="Processing"),
-        Order(id="ORD-2002", business_id=b, customer_id="CUS-2001", amount=3200.00, status="Delivered"),
+        Order(id="ORD-2001", business_id=b, customer_id="CUS-2001", amount=4500.00, status="Processing",
+              created_at=utcnow() - timedelta(days=2), items="2 x Embroidered kurta (maroon)",
+              payment_status="Cash on delivery"),
+        Order(id="ORD-2002", business_id=b, customer_id="CUS-2001", amount=3200.00, status="Delivered",
+              created_at=utcnow() - timedelta(days=12), items="Lawn suit (3-piece), Chiffon dupatta",
+              courier="TCS", tracking_number="770123456789", payment_status="Paid"),
         Payment(id="PAY-7001", business_id=b, customer_id="CUS-2001", order_id="ORD-2002", amount=3200.00,
                 status="Successful", transaction_id="TXN-7001"),
     ]

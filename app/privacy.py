@@ -15,6 +15,7 @@ from typing import Dict, Iterable, List, Optional
 
 from app.auth import visitors
 from app.business import insights
+from app.business.orders import order_facts
 from app.config import get_settings
 from app.database.connection import session_scope
 from app.database.models import (STAFF_ROLES, AccountLink, Business, Conversation, ConversationUpdate, Customer,
@@ -99,11 +100,11 @@ def export_customer(customer_id: str, graph) -> dict:
             "about": "Everything this support system keeps about you. Times are in UTC.",
             "business": {"name": business.name if business else None,
                          "help_page": f"/b/{business.slug}" if business else None},
-            "account": {"id": c.id, "name": c.name, "email": c.email, "plan": c.plan,
+            "account": {"id": c.id, "name": c.name, "email": c.email, "phone": c.phone, "plan": c.plan,
                         "created_at": _iso(c.created_at), "email_confirmed": c.email_verified_at is not None,
                         "last_sign_in": _iso(c.last_login_at)},
             "orders": [
-                {"order_id": o.id, "amount": o.amount, "status": o.status, "created_at": _iso(o.created_at),
+                {**order_facts(o), "created_at": _iso(o.created_at),
                  "payments": [{"transaction_id": p.transaction_id, "amount": p.amount, "status": p.status,
                                "created_at": _iso(p.created_at)} for p in o.payments]}
                 for o in s.query(Order).filter(Order.customer_id == c.id).order_by(Order.created_at)],
@@ -178,6 +179,7 @@ def delete_customer(customer_id: str, checkpointer) -> Dict[str, int]:
             .delete(synchronize_session=False)
         c.name = "Deleted customer"
         c.email = f"deleted-{c.id.lower()}@deleted.invalid"
+        c.phone = None
         c.password_hash = None
         c.token_version = (c.token_version or 0) + 1            # signs them out everywhere
         c.disabled_at = utcnow_naive()

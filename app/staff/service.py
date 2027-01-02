@@ -9,6 +9,7 @@ from typing import List, Optional, Tuple
 from app.actions.service import ActionConflict, ActionNotFound, InvalidDecision, action_dict
 from app.actions.updates import add_update, iso, update_dicts
 from app.auth.service import AuthUser
+from app.business.orders import newest_first
 from app.database.connection import session_scope
 from app.database.models import (Customer, Order, Payment, PendingAction, SupportTicket, TicketReply,
                                  utcnow_naive)
@@ -20,8 +21,11 @@ OPEN_TICKET_STATUSES = ("Open", "Escalated")
 def _customer(c: Optional[Customer]) -> Optional[dict]:
     if c is None:
         return None
-    return {"id": c.id, "name": c.name, "email": c.email, "plan": c.plan, "since": iso(c.created_at),
-            "orders": [{"order_id": o.id, "amount": o.amount, "status": o.status} for o in c.orders]}
+    return {"id": c.id, "name": c.name, "email": None if c.email.endswith(".invalid") else c.email, "phone": c.phone,
+            "plan": c.plan, "since": iso(c.created_at),
+            "orders": [{"order_id": o.number or o.id, "amount": o.amount, "status": o.status, "items": o.items,
+                        "courier": o.courier, "tracking_number": o.tracking_number}
+                       for o in newest_first(c.orders)[:50]]}
 
 
 def _ticket(t: SupportTicket, name: Optional[str] = None) -> dict:
@@ -90,7 +94,7 @@ def action_detail(action_id: str, business_id: str) -> dict:
                 "transaction_id": p.transaction_id, "amount": p.amount, "status": p.status,
                 "created_at": iso(p.created_at)}
             detail["order"] = None if order is None else {
-                "order_id": order.id, "amount": order.amount, "status": order.status,
+                "order_id": order.number or order.id, "amount": order.amount, "status": order.status,
                 "payments": [{"transaction_id": q.transaction_id, "amount": q.amount, "status": q.status}
                              for q in order.payments]}
         if a.parent_id:

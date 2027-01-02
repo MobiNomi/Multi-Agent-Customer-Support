@@ -96,6 +96,7 @@ async def lifespan(app: FastAPI):
     app.state.reset_limiter = SlidingWindowLimiter(10, 3600)   # "forgot password" requests per IP per hour
     app.state.chat_limiter = SlidingWindowLimiter(settings.chat_messages_per_minute, 60)
     app.state.extract_limiter = SlidingWindowLimiter(40, 600)   # file uploads read per business per 10 minutes
+    app.state.import_limiter = SlidingWindowLimiter(60, 600)    # order files checked or imported per business
     app.state.summary_email_limiter = SlidingWindowLimiter(3, 3600)  # "email me this summary" per owner per hour
     # Visitors without a password (app/auth/visitors.py), per network address unless said otherwise.
     app.state.guest_start_limiter = SlidingWindowLimiter(settings.guest_starts_per_hour, 3600)
@@ -146,7 +147,7 @@ async def _background_jobs(checkpointer) -> None:
 app = FastAPI(
     title="Multi-Agent Customer Support System",
     description="Customer support API powered by LangGraph and Groq.",
-    version="2.7.1",
+    version="2.8.0",
     lifespan=lifespan,
 )
 

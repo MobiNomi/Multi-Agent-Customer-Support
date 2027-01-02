@@ -4,11 +4,13 @@
 - business profile: name, assistant name, what you sell, tone, greeting, support email, currency
 - help documents: add, edit, delete, and test what the assistant finds for a question
 - customer words: word rules ("car, gari -> vehicle") and the searches that found nothing
+- orders: import orders and customers from a CSV or Excel file (preview first), see and search them
 - dashboard: how the assistant did, replies to look at, customers' ratings, the weekly summary email
 - team: add support agents or owners, change roles, remove access
 
 Everything except sign-up needs an owner session (the staff console cookie, role "owner").
 """
+import json
 from typing import Dict, List, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
@@ -22,7 +24,7 @@ from app.auth import accounts
 from app.auth.dependencies import STAFF_COOKIE_NAME, get_current_owner
 from app.auth.service import AuthUser, EmailTaken, authenticate, validate_registration
 from app.auth.session import start_session
-from app.business import extract, insights, knowledge, team, words
+from app.business import extract, insights, knowledge, order_import, orders, team, words
 from app.business.service import (CURRENCIES, TONES, BusinessNotFound, SlugTaken, create_business, get_profile,
                                   update_profile, validate_slug)
 from app.config import get_settings
@@ -58,6 +60,7 @@ class SetupProgress(BaseModel):
     email_confirmed: bool = Field(True, description="The owner confirmed their email, so the help page is open.")
     missed_searches: int = Field(0, description="Customer searches that found nothing and still do.")
     to_review: int = Field(0, description="Replies that couldn't answer or were rated not helpful, not yet looked at.")
+    orders: int = Field(0, description="Orders saved for this business (imported or from the demo).")
 
 
 class SetupOverview(BaseModel):
@@ -324,7 +327,7 @@ def _progress(business_id: str, profile) -> SetupProgress:
     return SetupProgress(documents=docs, team_members=members, customers=customers,
                          profile_done=bool(profile.about and profile.greeting), email_confirmed=profile.is_open,
                          missed_searches=words.open_count(business_id),
-                         to_review=insights.open_review_count(business_id))
+                         to_review=insights.open_review_count(business_id), orders=orders.count(business_id))
 
 
 def _bad(exc: Exception, status: int = 422):
@@ -723,3 +726,171 @@ def enable_member(member_id: str, owner: AuthUser = Depends(get_current_owner)):
         return team.enable(owner, member_id)
     except team.MemberNotFound as exc:
         _bad(exc, 404)
+
+
+# ---------- orders ----------
+
+class ImportRole(BaseModel):
+    key: str
+    label: str
+    hint: str
+    more: bool = Field(description="Shown under 'More columns'.")
+
+
+class ImportProblem(BaseModel):
+    row: int = Field(description="Row number in the file, as a spreadsheet shows it.")
+    order: Optional[str]
+    message: str
+
+
+class ImportSample(BaseModel):
+    row: int
+    number: str
+    change: Literal["new", "update", "same"]
+    changes: List[str] = Field(description="For updates: what changes (status, tracking, ...).")
+    name: Optional[str]
+    email: Optional[str]
+    phone: Optional[str]
+    status: Optional[str]
+    stage: str
+    amount: Optional[float]
+    date: Optional[str]
+    items: Optional[str]
+    courier: Optional[str]
+    tracking_number: Optional[str]
+    payment: Optional[str]
+
+
+class ImportCounts(BaseModel):
+    rows: int
+    orders: int = Field(description="Orders found in the file (rows with the same order number are one order).")
+    new_orders: int
+    updated_orders: int
+    unchanged_orders: int
+    new_customers: int
+    skipped: int = Field(description="Orders or rows that can't be imported; see problems.")
+    problems: List[ImportProblem] = Field(description=f"The first {order_import.MAX_PROBLEMS}.")
+    notes: List[str] = Field(description="What to check, in plain words.")
+
+
+class ImportPreview(ImportCounts):
+    file_name: str
+    kind: Literal["csv", "xlsx"]
+    sheet: Optional[str]
+    headers: List[str] = Field(description="The file's column headings.")
+    columns: Dict[str, str] = Field(description="Which heading is used for what: role -> heading.")
+    roles: List[ImportRole]
+    date_order: Literal["day_first", "month_first"]
+    date_order_needed: bool = Field(description="Dates like 03/04/2026: the owner should say which is the day.")
+    sample: List[ImportSample]
+    can_import: bool
+
+
+class ImportDone(ImportCounts):
+    import_id: int
+
+
+class OrderRow(BaseModel):
+    number: str
+    customer: Optional[str]
+    email: Optional[str]
+    phone: Optional[str]
+    amount: float
+    status: str
+    stage: str = Field(description="What the status means: " + ", ".join(orders.STAGES) + ".")
+    date: Optional[str]
+    items: Optional[str]
+    courier: Optional[str]
+    tracking_number: Optional[str]
+    payment: Optional[str]
+
+
+class ImportRecord(BaseModel):
+    id: int
+    file_name: str
+    created_at: Optional[str]
+    created_by: Optional[str]
+    rows: int
+    orders_added: int
+    orders_updated: int
+    orders_unchanged: int
+    customers_added: int
+    skipped: int
+
+
+class OrdersOverview(BaseModel):
+    total: int
+    customers: int
+    by_stage: Dict[str, int]
+    query: str
+    matched: int
+    orders: List[OrderRow]
+    imports: List[ImportRecord]
+
+
+def _import_options(columns: Optional[str]) -> Optional[Dict[str, str]]:
+    if not columns:
+        return None
+    try:
+        value = json.loads(columns)
+    except ValueError:
+        value = None
+    if not isinstance(value, dict):
+        _bad(ValueError("columns must be a JSON object, like {\"number\": \"Order #\"}."))
+    return {str(k): str(v) for k, v in value.items() if isinstance(v, str)}
+
+
+def _limit_imports(request: Request, owner: AuthUser) -> None:
+    allowed, retry_after = request.app.state.import_limiter.hit(owner.business_id)
+    if not allowed:
+        raise HTTPException(status_code=429, detail="You've read a lot of order files in the last few minutes. "
+                            "Wait a little, then try again.", headers={"Retry-After": str(retry_after)})
+
+
+_FILE_BODY = {"requestBody": {"required": True, "content": {
+    "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}}
+_FILENAME = Query(..., min_length=1, max_length=200, description="The file's name: .csv or .xlsx.")
+_COLUMNS = Query(None, max_length=4000, description='Which column is which, as JSON: {"number": "Order #", ...}. '
+                                                     "Leave out to let the server guess (the preview shows its guess).")
+_DATE_ORDER = Query(None, description="day_first (25/12/2026) or month_first (12/25/2026). Leave out to guess.")
+
+
+@router.get("/orders", response_model=OrdersOverview)
+def list_orders(q: str = Query("", max_length=100, description="Order number, name, email, phone or tracking number."),
+                owner: AuthUser = Depends(get_current_owner)):
+    """The business's orders (newest 50, or those matching q), counts by status, and the last 5 imports."""
+    return orders.overview(owner.business_id, q)
+
+
+@router.post("/orders/preview", response_model=ImportPreview, openapi_extra=_FILE_BODY)
+async def preview_orders(request: Request, filename: str = _FILENAME, columns: Optional[str] = _COLUMNS,
+                         date_order: Optional[Literal["day_first", "month_first"]] = _DATE_ORDER,
+                         owner: AuthUser = Depends(get_current_owner)):
+    """Check an orders file without saving anything: which column is which, how many orders are new or
+    updated, a few orders as they'd be saved, and the rows that can't be imported. Send the file's bytes as
+    the request body. Send it again with the owner's corrected `columns` to see the result of the change."""
+    _limit_imports(request, owner)
+    chosen = _import_options(columns)
+    data = await _read_upload(request, order_import.MAX_FILE_BYTES)
+    try:
+        return await run_in_threadpool(order_import.preview, owner.business_id, filename, data, chosen, date_order)
+    except order_import.OrderFileError as exc:
+        _bad(exc)
+
+
+@router.post("/orders/import", response_model=ImportDone, openapi_extra=_FILE_BODY)
+async def import_orders(request: Request, filename: str = _FILENAME, columns: Optional[str] = _COLUMNS,
+                        date_order: Optional[Literal["day_first", "month_first"]] = _DATE_ORDER,
+                        owner: AuthUser = Depends(get_current_owner)):
+    """Import the file checked in the preview (same file, same `columns`): new orders are added, orders
+    already here are updated, and new customers are created without a password. All or nothing."""
+    _limit_imports(request, owner)
+    chosen = _import_options(columns)
+    data = await _read_upload(request, order_import.MAX_FILE_BYTES)
+    try:
+        return await run_in_threadpool(order_import.run_import, owner.business_id, owner.name, filename, data,
+                                       chosen, date_order)
+    except order_import.OrderFileError as exc:
+        _bad(exc)
+    except order_import.ImportBusy as exc:
+        _bad(exc, 409)

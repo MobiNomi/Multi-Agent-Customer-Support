@@ -24,6 +24,7 @@ from app.auth.service import EMAIL_PATTERN, AuthUser
 from app.business.service import currency_of_customer, format_money
 from app.config import get_settings
 from app.database.connection import session_scope
+from app.business.orders import can_cancel, find_order
 from app.database.models import STAFF_ROLES, Customer, Order, Payment, PendingAction, utcnow_naive
 
 logger = logging.getLogger(__name__)
@@ -189,9 +190,10 @@ def propose_refund(customer_id: str, thread_id: Optional[str], transaction_id: s
             return _proposal(existing)
         kind = "duplicate payment" if p.status == "Duplicate" else "payment"
         cur = currency_of_customer(s, customer_id)
+        number = p.order.number if p.order is not None and p.order.number else p.order_id
         a = PendingAction(
             id=_new_id(), customer_id=customer_id, thread_id=thread_id, kind="refund", subject=txn,
-            status="awaiting_customer", summary=f"Refund {money(p.amount, cur)} for {kind} {txn} on order {p.order_id}",
+            status="awaiting_customer", summary=f"Refund {money(p.amount, cur)} for {kind} {txn} on order {number}",
             reason=(reason or "")[:500], amount=p.amount, requires_staff=True, created_at=now,
             expires_at=now + _window(),
             payload=json.dumps({"transaction_id": txn, "payment_id": p.id, "order_id": p.order_id}),
@@ -233,17 +235,19 @@ def propose_email_change(customer_id: str, thread_id: Optional[str], new_email: 
 
 
 def propose_order_cancellation(customer_id: str, thread_id: Optional[str], order_id: str, reason: str = "") -> dict:
-    oid = (order_id or "").strip().upper()
+    oid = (order_id or "").strip().upper().lstrip("#")
     now = utcnow_naive()
     with session_scope() as s:
-        o = s.get(Order, oid)
+        c = s.get(Customer, customer_id)
+        o = find_order(s, c.business_id, oid) if c else None
         if o is None or o.customer_id != customer_id:
             return {"error": f"Order {oid} was not found on this account. Ask the customer to check the ID."}
+        oid = o.number or o.id
         if o.status == "Cancelled":
             return {"error": f"Order {oid} is already cancelled."}
-        if o.status != "Processing":
-            return {"error": f"Order {oid} is {o.status}, so it can't be cancelled. Only orders that are still "
-                             "Processing can be cancelled."}
+        if not can_cancel(o.status):
+            return {"error": f"Order {oid} is {o.status}, so it can't be cancelled. Only orders that haven't "
+                             "been sent yet (Processing or Pending) can be cancelled."}
         existing = _open_action(s, customer_id, "cancel_order", oid, now)
         if existing is not None:
             existing.expires_at = now + _window()
@@ -259,7 +263,7 @@ def propose_order_cancellation(customer_id: str, thread_id: Optional[str], order
             id=_new_id(), customer_id=customer_id, thread_id=thread_id, kind="cancel_order", subject=oid,
             status="awaiting_customer", summary=summary, reason=(reason or "")[:500], amount=o.amount,
             requires_staff=False, created_at=now, expires_at=now + _window(),
-            payload=json.dumps({"order_id": oid, "refunds": [p.transaction_id for p in paid]}),
+            payload=json.dumps({"order_id": o.id, "order_number": oid, "refunds": [p.transaction_id for p in paid]}),
         )
         s.add(a)
         return _proposal(a)
@@ -356,11 +360,12 @@ def _do_email(s, a: PendingAction, now) -> Tuple[str, str]:
 
 
 def _do_cancel(s, a: PendingAction, now) -> Tuple[str, str]:
-    oid = json.loads(a.payload)["order_id"]
-    o = s.get(Order, oid)
+    data = json.loads(a.payload)
+    o = s.get(Order, data["order_id"])
     if o is None or o.customer_id != a.customer_id:
         raise ExecutionFailed("the order could not be found.")
-    if o.status != "Processing":
+    oid = data.get("order_number") or o.number or o.id
+    if not can_cancel(o.status):
         raise ExecutionFailed(f"order {oid} is now {o.status}, so it can no longer be cancelled.")
     o.status = "Cancelled"
     refunds = []

@@ -1,0 +1,5 @@
+Order number,Date,Customer name,Email,Phone,Items,Total,Status,Courier,Tracking number,Payment
+1001,2026-12-01,Ayesha Malik,ayesha@example.com,0300-1234567,2 x Lawn suit (blue),9000,Delivered,TCS,770012345678,Cash on delivery
+1002,2026-12-03,Bilal Ahmed,bilal@example.com,0321-7654321,Embroidered kurta,4500,Dispatched,Leopards,LE7512345678,Paid
+1003,2026-12-04,Sana Khan,sana@example.com,0333-1112223,Chiffon dupatta,1200,Processing,,,Cash on delivery
+1004,2026-12-04,Ayesha Malik,ayesha@example.com,0300-1234567,Shawl,2500,Cancelled,,,Refunded

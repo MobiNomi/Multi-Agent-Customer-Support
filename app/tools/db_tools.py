@@ -10,8 +10,9 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from langchain_core.tools import InjectedToolArg, tool
 
+from app.business.orders import MAX_ORDERS_FOR_ASSISTANT, find_order, newest_first, order_facts
 from app.database.connection import session_scope
-from app.database.models import Customer, Order, Payment, SupportTicket
+from app.database.models import Customer, Payment, SupportTicket
 
 TicketCategory = Literal["Billing", "Technical", "General"]
 TicketPriority = Literal["Low", "Medium", "High", "Urgent"]
@@ -49,30 +50,39 @@ def get_customer_details(customer_id: Annotated[str, InjectedToolArg]) -> Dict[s
         customer = session.get(Customer, customer_id)
         if not customer:
             return {"error": f"No customer found with ID {customer_id}"}
-        return {
+        orders = newest_first(customer.orders)
+        details = {
             "customer_id": customer.id,
             "name": customer.name,
             "email": customer.email,
             "plan": customer.plan,
             "currency": customer.business.currency if customer.business else "USD",
-            "orders": [{"order_id": o.id, "amount": o.amount, "status": o.status} for o in customer.orders],
+            "orders": [order_facts(o) for o in orders[:MAX_ORDERS_FOR_ASSISTANT]],
             "tickets": [{"ticket_id": t.id, "category": t.category, "status": t.status} for t in customer.tickets],
         }
+        if len(orders) > MAX_ORDERS_FOR_ASSISTANT:
+            details["orders_note"] = (f"The customer's {MAX_ORDERS_FOR_ASSISTANT} newest orders of {len(orders)}. "
+                                      "For an older one, ask for its order number and call get_order_payments.")
+        return details
 
 
 @tool
 def get_order_payments(order_id: str, customer_id: Annotated[str, InjectedToolArg]) -> Dict[str, Any]:
-    """Get every payment recorded against one of the current customer's orders (e.g. ORD-1034)."""
+    """Look up one of the current customer's orders by its order number (e.g. ORD-1034 or 1001): its status,
+    date, items, courier and tracking number, and every payment recorded against it."""
     with session_scope() as session:
-        order = session.get(Order, order_id.strip().upper())
+        customer = session.get(Customer, customer_id)
+        order = find_order(session, customer.business_id, order_id) if customer else None
         # Same answer for "doesn't exist" and "belongs to someone else", so nothing leaks.
         if not order or order.customer_id != customer_id:
             return {"error": f"Order {order_id} was not found on this account."}
         payments = session.query(Payment).filter_by(order_id=order.id).order_by(Payment.created_at).all()
+        facts = order_facts(order)
         return {
-            "order_id": order.id,
-            "order_status": order.status,
-            "total_order_amount": order.amount,
+            "order_id": facts.pop("order_id"),
+            "order_status": facts.pop("status"),
+            "total_order_amount": facts.pop("amount"),
+            **{("order_date" if k == "date" else k): v for k, v in facts.items()},
             "currency": order.customer.business.currency if order.customer.business else "USD",
             "payment_records_count": len(payments),
             "payments": [

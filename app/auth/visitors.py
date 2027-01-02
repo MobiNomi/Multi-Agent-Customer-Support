@@ -31,8 +31,9 @@ from typing import Optional, Tuple
 
 from app.auth.service import EMAIL_PATTERN, AuthUser, _now, _to_user
 from app.auth.tokens import _secret
+from app.business.orders import find_order, normalize_number, valid_number
 from app.database.connection import session_scope
-from app.database.models import Customer, Order, SignInCode
+from app.database.models import Customer, SignInCode
 from app.email.service import Email
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,6 @@ CODE_SESSION_MINUTES = 24 * 60       # signing in with a code lasts a day at mos
 CODE_MINUTES = 10
 MAX_TRIES = 5
 CODES_PER_CUSTOMER_PER_HOUR = 3
-ORDER_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9-]{1,39}$")
 
 
 class CodeProblem(Exception):
@@ -69,8 +69,8 @@ def start_guest(business_id: str) -> AuthUser:
 # ---------- order number + code ----------
 
 def normalize_order(order_id: str) -> str:
-    """ "  ord-2001 " -> "ORD-2001"; spaces and a leading # are dropped."""
-    return re.sub(r"\s+", "", (order_id or "")).lstrip("#").upper()
+    """ "  ord-2001 " -> "ORD-2001", "#1001" -> "1001"; spaces and a leading # are dropped."""
+    return normalize_number(order_id)
 
 
 def _hash(challenge: str, code: str) -> str:
@@ -86,8 +86,8 @@ class CodeStart:
 def check_code_request(order_id: str, email: str) -> Tuple[str, str]:
     """Normalized (order_id, email), or ValueError for malformed input (which says nothing about any account)."""
     order_id, email = normalize_order(order_id), (email or "").strip().lower()
-    if not ORDER_PATTERN.match(order_id):
-        raise ValueError("Enter the order number from your order confirmation, like ORD-2001.")
+    if not valid_number(order_id):
+        raise ValueError("Enter the order number from your order confirmation.")
     if not EMAIL_PATTERN.match(email) or len(email) > 254:
         raise ValueError("Enter the email address you used for the order.")
     return order_id, email
@@ -99,8 +99,8 @@ def start_code(business_id: str, business_name: str, order_id: str, email: str) 
     now = _now()
     challenge = secrets.token_urlsafe(24)
     with session_scope() as s:
-        order = s.get(Order, order_id)
-        customer = order.customer if order is not None and order.business_id == business_id else None
+        order = find_order(s, business_id, order_id)
+        customer = order.customer if order is not None else None
         match = (customer is not None and (customer.role or "customer") == "customer" and customer.disabled_at is None
                  and (customer.email or "").strip().lower() == email)
         if match:

@@ -420,6 +420,7 @@ body.panel-closed .panel { display: none; }
 .tone-done { --tone: var(--billing);    --tone-wash: var(--billing-wash); }
 .tone-stop { --tone: var(--danger-ink); --tone-wash: var(--danger-wash); }
 .tone-off  { --tone: #8A97A6;           --tone-wash: #EEF1F5; }
+.tone-info { --tone: var(--general);    --tone-wash: var(--general-wash); }
 
 .action-card {
   width: 100%;
@@ -1087,3 +1088,51 @@ input.field { height: 42px; }
 .preview-sections { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 18px; }
 .preview-label { font-size: 13px; font-weight: 600; color: var(--muted); margin-right: 4px; }
 .preview-sections .pill { background: var(--surface); border: 1px solid var(--line); padding: 3px 10px; border-radius: 999px; }
+
+/* Setup panel: orders (import, check, list) */
+.setup-main > .orders, .setup-main > .order-preview { max-width: 1120px; }   /* tables need the room */
+.orders, .order-preview { display: grid; gap: 22px; }
+.orders > .setup-head, .order-preview > .setup-head, .orders > .orders-import, .import-notes { max-width: 860px; }
+.order-preview.is-busy { opacity: 0.55; pointer-events: none; transition: opacity 120ms; }
+.orders-import { border-left: 3px solid var(--billing); }
+.orders-import .docs-tools { margin: 2px 0 0; }
+label.btn-file { display: inline-flex; align-items: center; cursor: pointer; }
+.docs-tools label.btn-primary { height: 42px; margin-top: 0; padding: 0 20px; }
+.orders-import .built-in-list { display: grid; gap: 4px; }
+.orders-import details > .field-hint { margin-top: 8px; }
+.import-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
+.import-tiles .tile-value { font-size: 26px; font-variant-numeric: tabular-nums; }
+.import-notes { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.import-notes li { padding: 10px 14px; font-size: 14px; line-height: 1.5; background: var(--human-wash); border-left: 3px solid var(--human); border-radius: 8px; }
+.column-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px 16px; }
+.column-grid .setup-field { align-content: start; }
+.import-columns .built-in .column-grid { margin-top: 12px; }
+.date-order { max-width: 360px; }
+.import-h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.import-sample { display: grid; gap: 8px; }
+.orders-table { font-size: 14px; }
+.orders-table th, .orders-table td { padding: 9px 12px; }
+.mono { font-family: var(--mono); font-size: 13px; }
+.orders-table td.mono, .orders-table td.num, .orders-table td.doc-updated { white-space: nowrap; }
+.order-items { min-width: 150px; max-width: 280px; overflow-wrap: anywhere; }
+.order-number { display: grid; justify-items: start; gap: 5px; white-space: nowrap; }
+.order-change { display: grid; justify-items: start; gap: 2px; }
+.problem-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.problem-list li { display: grid; grid-template-columns: minmax(130px, auto) minmax(0, 1fr); gap: 2px 14px; padding: 8px 12px; font-size: 14px; background: var(--danger-wash); border-radius: 8px; }
+.problem-list li.field-hint { display: block; background: none; }
+.problem-where { font-weight: 600; color: var(--danger-ink); white-space: nowrap; }
+.import-problems { border-left: 3px solid var(--danger-ink); }
+.import-problems .built-in .problem-list { margin-top: 8px; }
+.import-actions { align-items: center; }
+.import-actions .btn-primary { margin-top: 0; }
+.import-actions label.btn-quiet { height: 42px; background: var(--surface); }
+.import-history { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--grid); }
+.import-history li { display: grid; gap: 2px; padding: 9px 2px; font-size: 14.5px; border-bottom: 1px solid var(--grid); }
+.orders-list .search-row { max-width: 640px; }
+@media (max-width: 900px) {
+  .orders-table th:nth-child(3), .orders-table td:nth-child(3) { display: table-cell; }
+}
+@media (max-width: 640px) {
+  .problem-list li { grid-template-columns: minmax(0, 1fr); }
+  .problem-where { white-space: normal; }
+}

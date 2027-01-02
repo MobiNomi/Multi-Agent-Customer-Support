@@ -307,7 +307,8 @@ def _pdf(data: bytes) -> Extracted:
         pdf = pdfplumber.open(io.BytesIO(data))
         page_count = len(pdf.pages)
     except Exception as exc:
-        detail = f"{type(exc).__name__} {exc}".lower()
+        # pdfplumber 0.11.10+ wraps pdfminer's error: PdfminerException(PDFPasswordIncorrect())
+        detail = " ".join(f"{type(e).__name__} {e!r}" for e in (exc, exc.__cause__, *exc.args) if e).lower()
         if "password" in detail or "encrypt" in detail:
             raise ExtractError("This PDF is locked with a password. Open it, save a copy without the password "
                                "(or print it to a new PDF), then upload that.")

@@ -143,11 +143,13 @@ def _business_fk():
 
 class Customer(Base):
     __tablename__ = "customers"
+    __table_args__ = (Index("ix_customers_business_phone", "business_id", "phone"),)
 
     id = Column(String, primary_key=True)  # e.g. CUS-1001
     business_id = _business_fk()           # always set; nullable only so older databases can be upgraded
     name = Column(String, nullable=False)
-    email = Column(String, nullable=False)
+    email = Column(String, nullable=False)  # customers imported with only a phone get ...@no-email.invalid
+    phone = Column(String, nullable=True)   # "+923001234567", from an order import
     plan = Column(String, default="Pro")    # Free, Pro, Enterprise
     created_at = Column(DateTime, default=utcnow)
 
@@ -167,17 +169,45 @@ class Customer(Base):
 
 
 class Order(Base):
+    """An order. `number` is what the customer sees on their receipt ("1001" for Shopify's #1001, "ORD-2001"),
+    unique within the business; `id` is internal. Demo orders use their number as their ID; imported orders
+    get a random one, so two shops can both have order 1001. See app/business/orders.py."""
     __tablename__ = "orders"
+    __table_args__ = (Index("uq_orders_business_number", "business_id", "number", unique=True),)
 
-    id = Column(String, primary_key=True)  # e.g. ORD-1034
+    id = Column(String, primary_key=True)  # e.g. ORD-1034, or ORD-7F3A2B1C9D04 for an imported order
     business_id = _business_fk()
+    number = Column(String, nullable=True)  # always set (filled from the ID if left empty); nullable for upgrades
     customer_id = Column(String, ForeignKey("customers.id"), nullable=False)
     amount = Column(Float, nullable=False)
-    status = Column(String, nullable=False) # Processing, Delivered, Cancelled
+    status = Column(String, nullable=False) # Processing, Delivered, Cancelled, or the shop's own word ("Dispatched")
     created_at = Column(DateTime, default=utcnow)
+    items = Column(String, nullable=True)            # "2 x Lawn suit (blue), 1 x Dupatta"
+    courier = Column(String, nullable=True)          # TCS, Leopards, ...
+    tracking_number = Column(String, nullable=True)
+    payment_status = Column(String, nullable=True)   # Paid, Cash on delivery, Refunded, ...
+    updated_at = Column(DateTime, nullable=True)     # last changed by an import
+    import_id = Column(Integer, nullable=True)       # the import that last changed it
 
     customer = relationship("Customer", back_populates="orders")
     payments = relationship("Payment", back_populates="order")
+
+
+class OrderImport(Base):
+    """One orders file an owner imported in the setup panel (app/business/order_import.py)."""
+    __tablename__ = "order_imports"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    business_id = Column(String, ForeignKey("businesses.id"), nullable=False, index=True)
+    file_name = Column(String, nullable=False)
+    created_at = Column(DateTime, default=utcnow_naive)
+    created_by = Column(String, nullable=True)       # the owner's name
+    rows = Column(Integer, nullable=False, default=0)
+    orders_added = Column(Integer, nullable=False, default=0)
+    orders_updated = Column(Integer, nullable=False, default=0)
+    orders_unchanged = Column(Integer, nullable=False, default=0)
+    customers_added = Column(Integer, nullable=False, default=0)
+    skipped = Column(Integer, nullable=False, default=0)
 
 
 class Payment(Base):
@@ -342,6 +372,9 @@ def _fill_business_id(session, flush_context, instances):
     """Rows that belong to a customer (orders, payments, tickets, requests, chat updates) get the customer's
     business automatically, so no code path can forget it. A new account without a business is a bug."""
     pending_customers = {obj.id: obj for obj in session.new if isinstance(obj, Customer)}
+    for obj in session.new:
+        if isinstance(obj, Order) and not obj.number:
+            obj.number = obj.id
     for obj in session.new:
         if isinstance(obj, Customer):
             if obj.business_id is None:

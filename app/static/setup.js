@@ -1,5 +1,5 @@
 /* Setup panel: a business owner sees the dashboard, describes the business, manages help documents, customer
-   words and the team.
+   words, imports orders and manages the team.
    Talks to /api/v1/setup/* with the staff console's session (owners only). */
 (() => {
   "use strict";
@@ -7,6 +7,7 @@
   const API = window.ACME_API_BASE || "";
   const MAX_UPLOAD_BYTES = 150 * 1024;           // .md and .txt, read here
   const MAX_FILE_BYTES = 10 * 1024 * 1024;      // PDF and Word, read by the server
+  const MAX_ORDER_BYTES = 5 * 1024 * 1024;      // orders files (CSV, Excel)
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const $ = (id) => document.getElementById(id);
   const els = {
@@ -20,10 +21,11 @@
     suBusiness: $("su-business"), suSlug: $("su-slug"), suAbout: $("su-about"), suCurrency: $("su-currency"),
     suName: $("su-name"), suEmail: $("su-email"), suPassword: $("su-password"), slugPrefix: $("slug-prefix"),
     navLinks: [...document.querySelectorAll(".setup-nav a")], navDocs: $("nav-docs"), navTeam: $("nav-team"),
-    navWords: $("nav-words"), navDash: $("nav-dashboard"),
+    navWords: $("nav-words"), navDash: $("nav-dashboard"), navOrders: $("nav-orders"),
   };
   const state = { me: null, overview: null, docs: null, team: null, section: "overview", slugEdited: false,
-                  demoLoaded: false, editing: null, upload: null, words: null, missed: null, dashDays: 7 };
+                  demoLoaded: false, editing: null, upload: null, words: null, missed: null, dashDays: 7,
+                  orderFile: null, orderColumns: null, orderDateOrder: null, orderQuery: "" };
   const CURRENCIES = ["USD", "PKR", "EUR", "GBP", "AED", "SAR", "INR"];
   const TONE_LABELS = { friendly: "Friendly", formal: "Formal", brief: "Brief" };
 
@@ -300,6 +302,7 @@
     setCount(els.navTeam, data.progress.team_members);
     setCount(els.navWords, data.progress.missed_searches);
     setCount(els.navDash, data.progress.to_review);
+    setCount(els.navOrders, data.progress.orders);
   }
 
   function setCount(node, n) {
@@ -309,18 +312,21 @@
 
   function sectionFromHash() {
     const h = window.location.hash.replace("#", "");
-    return ["overview", "dashboard", "profile", "knowledge", "words", "team"].includes(h) ? h : "overview";
+    return ["overview", "dashboard", "profile", "knowledge", "orders", "words", "team"].includes(h) ? h : "overview";
   }
 
   function go(section, message, tone = "done") {
     state.section = section;
     state.editing = null;
     state.upload = null;          // leaving a file preview drops the files still waiting
+    state.orderFile = null;       // ...and the orders file being checked
+    state.orderColumns = null;
+    state.orderDateOrder = null;
     for (const a of els.navLinks) a.setAttribute("aria-current", a.dataset.section === section ? "page" : "false");
     els.main.replaceChildren();
     if (section !== "overview") { const banner = confirmBanner(); if (banner) els.main.append(banner); }
     const render = { overview: renderOverview, dashboard: renderDashboard, profile: renderProfile,
-                     knowledge: renderKnowledge, words: renderWords, team: renderTeam }[section];
+                     knowledge: renderKnowledge, orders: renderOrders, words: renderWords, team: renderTeam }[section];
     Promise.resolve(render()).then(() => {
       if (message) notice(els.main, message, tone);
       els.main.scrollTop = 0;
@@ -358,7 +364,7 @@
     const banner = confirmBanner();
     if (banner) frag.append(banner);
     frag.append(sectionHead(`Set up ${b.name}`,
-      "Four steps and your customers can get answers any time, from your own policies, with your team approving anything that moves money."));
+      "A few steps and your customers can get answers any time, from your own policies and orders, with your team approving anything that moves money."));
 
     const steps = [
       [p.profile_done, "Describe your business", p.profile_done
@@ -367,6 +373,10 @@
       [p.documents > 0, "Add your help documents", p.documents
         ? `${p.documents} document${p.documents === 1 ? "" : "s"}. The assistant answers only from these, and says so when they don't cover a question.`
         : "Delivery, returns, payments, sizes, FAQs. Paste them, or upload PDF, Word or text files.", "knowledge", p.documents ? "Manage documents" : "Add documents"],
+      [p.orders > 0, "Import your orders", p.orders
+        ? `${plural(p.orders, "order")}. Customers can ask where their order is and sign in with its number. Upload again when statuses change.`
+        : "Upload a CSV or Excel file of your orders (from Shopify, WooCommerce or your own sheet), so the assistant can answer \u201cwhere is my order?\u201d. Skip this if you don't take orders.",
+        "orders", p.orders ? "Manage orders" : "Import orders"],
       [p.team_members > 1, "Invite your team", p.team_members > 1
         ? `${p.team_members} people can approve refunds and answer tickets in the console.`
         : "Add the people who will approve refunds and answer tickets. You can do it all yourself too.", "team", "Manage team"],
@@ -1237,6 +1247,377 @@
     }
     more.append(ul);
     box.append(more);
+    return box;
+  }
+
+  // ---------- orders ----------
+
+  // Stages from the server, in the order the owner thinks about them, with a pill colour each.
+  const STAGES = [
+    ["pending", "Pending", "tone-wait"], ["processing", "Processing", "tone-wait"], ["shipped", "On the way", "tone-info"],
+    ["delivered", "Delivered", "tone-done"], ["cancelled", "Cancelled", "tone-off"], ["returned", "Returned", "tone-off"],
+    ["refunded", "Refunded", "tone-off"], ["other", "Other", "tone-off"],
+  ];
+  const STAGE_TONE = Object.fromEntries(STAGES.map(([k, , tone]) => [k, tone]));
+
+  function money(x) {
+    if (x == null) return "–";
+    const currency = state.overview.business.currency || "USD";
+    try {
+      return new Intl.NumberFormat(undefined, { style: "currency", currency, minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(x);
+    } catch { return `${currency} ${numFmt.format(x)}`; }
+  }
+  const shortDay = (iso) => (iso ? timeFmt.format(dayOf(iso)) : "–");
+
+  async function renderOrders() {
+    const q = state.orderQuery;
+    const { ok, data } = await api(`/api/v1/setup/orders${q ? `?q=${encodeURIComponent(q)}` : ""}`);
+    if (!ok) throw new Error("Couldn't load orders");
+    if (!q) setCount(els.navOrders, data.total);
+    const wrap = el("div", "orders");
+    wrap.append(sectionHead("Orders",
+      "Upload your orders so the assistant can tell customers where their order is, and customers can sign in with their order number. Upload again whenever statuses change: orders already here are updated, never doubled."));
+    wrap.append(orderImportBox(!data.total));
+    if (data.total) wrap.append(orderListBox(data));
+    if (data.imports.length) wrap.append(importHistory(data.imports));
+    els.main.append(wrap);
+  }
+
+  function orderImportBox(first) {
+    const box = el("section", "words-box orders-import");
+    box.setAttribute("aria-label", "Import orders");
+    box.append(boxHead(first ? "Import your orders" : "Import or update orders", null),
+      el("p", "field-hint", "A CSV or Excel (.xlsx) file: an export from Shopify or WooCommerce, or your own sheet. One row per order, or one row per item. You'll see exactly what changes before anything is saved."));
+    const row = el("div", "docs-tools");
+    const fileInput = el("input");
+    fileInput.type = "file";
+    fileInput.accept = ".csv,.xlsx,.xlsm,.tsv,.txt,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    fileInput.className = "sr-only"; fileInput.id = "order-file";
+    const choose = el("label", "btn-primary btn-inline btn-file", "Choose a file");
+    choose.htmlFor = "order-file";
+    choose.tabIndex = 0;
+    choose.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } });
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files[0];
+      fileInput.value = "";
+      if (!file) return;
+      if (/\.xls$/i.test(file.name)) { notice(box, "That's an old Excel file (.xls). Open it in Excel, use Save As > Excel Workbook (.xlsx), and upload that.", "stop"); return; }
+      if (file.size > MAX_ORDER_BYTES) { notice(box, "The file is too big (max 5 MB). Split it into smaller files.", "stop"); return; }
+      state.orderFile = file;
+      state.orderColumns = null;
+      state.orderDateOrder = null;
+      previewOrders();
+    });
+    const sample = el("a", "btn-quiet", "Download a sample file");
+    sample.href = "/static/orders-sample.csv";
+    sample.setAttribute("download", "orders-sample.csv");
+    row.append(choose, fileInput, sample);
+    const help = el("details", "built-in");
+    help.append(el("summary", null, "Which columns can I use?"));
+    const list = el("ul", "built-in-list");
+    for (const [name, text] of [
+      ["Order number", "required, as on the customer's receipt (#1001, 1001 or ORD-1001 all work)"],
+      ["Email or phone", "needed for new orders; customers sign in with their email"],
+      ["Order total", "needed for new orders"],
+      ["Status", "in your own words: Processing, Dispatched, Delivered, Cancelled..."],
+      ["Also", "order date, customer name, items, courier, tracking number, payment"]]) {
+      const li = el("li");
+      li.append(el("strong", null, name), `: ${text}`);
+      list.append(li);
+    }
+    help.append(list, el("p", "field-hint", "Headings are matched however you write them (\u201cOrder #\u201d, \u201cCN number\u201d, \u201cMobile\u201d), and you can correct the match. Empty cells never wipe what's saved, so a file with just order numbers and new statuses is a fine update."));
+    box.append(row, help);
+    return box;
+  }
+
+  async function sendOrderFile(kind) {
+    const file = state.orderFile;
+    const params = new URLSearchParams({ filename: file.name });
+    if (state.orderColumns) params.set("columns", JSON.stringify(state.orderColumns));
+    if (state.orderDateOrder) params.set("date_order", state.orderDateOrder);
+    let res;
+    try {
+      res = await fetch(`${API}/api/v1/setup/orders/${kind}?${params}`, {
+        method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
+      });
+    } catch { return { ok: false, detail: "Can't reach the server. Check your connection and try again." }; }
+    if (res.status === 401) { showLogin("Your session has ended. Sign in again to continue."); throw new SignedOut(); }
+    let data = null;
+    try { data = await res.json(); } catch { /* empty */ }
+    return { ok: res.ok, data, detail: data && typeof data.detail === "string" ? data.detail : null };
+  }
+
+  async function previewOrders() {
+    const file = state.orderFile;
+    if (!file) return;
+    const busy = els.main.querySelector(".order-preview");
+    if (busy) busy.classList.add("is-busy");
+    else els.main.replaceChildren(sectionHead("Checking the file", `Reading ${file.name}...`));
+    let res;
+    try { res = await sendOrderFile("preview"); } catch (err) { if (err instanceof SignedOut) return; throw err; }
+    if (state.orderFile !== file) return;                   // the owner moved on meanwhile
+    if (!res.ok) {
+      go("orders");
+      setTimeout(() => notice(els.main, `${file.name}: ${res.detail || "couldn't be read."}`, "stop"), 50);
+      return;
+    }
+    state.orderColumns = res.data.columns;
+    state.orderDateOrder = res.data.date_order;
+    const y = els.main.scrollTop;
+    els.main.replaceChildren(orderPreview(res.data));
+    if (busy) els.main.scrollTop = y;
+  }
+
+  function orderPreview(p) {
+    const wrap = el("div", "order-preview");
+    wrap.append(sectionHead("Check before importing",
+      `${p.file_name}${p.sheet ? `, sheet \u201c${p.sheet}\u201d` : ""}: ${plural(p.rows, "row")}. Nothing is saved until you press Import.`));
+    const toSave = p.new_orders + p.updated_orders;
+
+    const tiles = el("div", "import-tiles");
+    tiles.append(tile("New orders", numFmt.format(p.new_orders)), tile("To update", numFmt.format(p.updated_orders)),
+      tile("Already up to date", numFmt.format(p.unchanged_orders)), tile("New customers", numFmt.format(p.new_customers)));
+    if (p.skipped) tiles.append(tile("Can't import", numFmt.format(p.skipped), "listed below"));
+    wrap.append(tiles);
+
+    if (p.notes.length) {
+      const notes = el("ul", "import-notes");
+      for (const n of p.notes) notes.append(el("li", null, n));
+      wrap.append(notes);
+    }
+    wrap.append(columnChooser(p));
+    if (p.sample.length) wrap.append(sampleTable(p.sample));
+    if (p.problems.length) wrap.append(problemList(p));
+
+    const actions = el("div", "editor-buttons import-actions");
+    const go1 = button(toSave ? `Import ${plural(toSave, "order")}` : "Nothing to import", "btn-primary btn-inline", async () => {
+      go1.disabled = true;
+      go1.textContent = "Importing...";
+      let res;
+      try { res = await sendOrderFile("import"); } catch (err) { if (err instanceof SignedOut) return; throw err; }
+      if (!res.ok) {
+        go1.disabled = false;
+        go1.textContent = `Import ${plural(toSave, "order")}`;
+        notice(wrap, res.detail || "The import didn't work. Nothing was saved. Try again.", "stop");
+        wrap.scrollIntoView({ block: "start" });
+        return;
+      }
+      const r = res.data;
+      const name = state.orderFile.name;
+      await refreshOverview();
+      go("orders", `Imported ${name}: ${plural(r.new_orders, "new order")}, ${plural(r.updated_orders, "update")}`
+        + `${r.new_customers ? `, ${plural(r.new_customers, "new customer")}` : ""}. The assistant uses them straight away.`);
+      if (r.skipped) setTimeout(() => notice(els.main, `${plural(r.skipped, "order")} couldn't be imported. Fix them in your file and import it again: orders already imported won't be doubled.`, "wait", { keep: true }), 60);
+    });
+    go1.disabled = !p.can_import;
+    const other = el("label", "btn-quiet btn-file", "Choose another file");
+    const again = el("input");
+    again.type = "file"; again.className = "sr-only"; again.id = "order-file-again";
+    again.accept = ".csv,.xlsx,.xlsm,.tsv,.txt";
+    other.htmlFor = again.id;
+    other.tabIndex = 0;
+    other.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); again.click(); } });
+    again.addEventListener("change", () => {
+      const file = again.files[0];
+      if (!file) return;
+      state.orderFile = file; state.orderColumns = null; state.orderDateOrder = null;
+      els.main.replaceChildren();
+      previewOrders();
+    });
+    const cancel = button("Cancel", "btn-quiet", () => go("orders"));
+    actions.append(go1, other, again, cancel);
+    if (!p.can_import && p.orders && !p.skipped) actions.append(el("p", "field-hint", "Every order in this file is already up to date."));
+    wrap.append(actions);
+    return wrap;
+  }
+
+  function columnChooser(p) {
+    const box = el("section", "words-box import-columns");
+    box.setAttribute("aria-label", "Which column is which");
+    box.append(boxHead("Which column is which", null),
+      el("p", "field-hint", "Matched from your file's headings. Change any that are wrong and the check updates."));
+    const options = [["", "Not in my file"], ...p.headers.map((h) => [h, h])];
+    const make = (role) => {
+      const s = select(`col-${role.key}`, options, p.columns[role.key] || "");
+      s.addEventListener("change", () => {
+        const cols = { ...state.orderColumns };
+        if (s.value) {
+          for (const [k, v] of Object.entries(cols)) if (v === s.value && k !== role.key) delete cols[k];  // one job per column
+          cols[role.key] = s.value;
+        } else delete cols[role.key];
+        state.orderColumns = cols;
+        previewOrders();
+      });
+      return field(role.label + (role.key === "number" ? " (required)" : ""), s, role.hint);
+    };
+    const grid = el("div", "column-grid");
+    for (const role of p.roles.filter((r) => !r.more)) grid.append(make(role));
+    box.append(grid);
+    const moreRoles = p.roles.filter((r) => r.more);
+    const more = el("details", "built-in");
+    more.open = moreRoles.some((r) => p.columns[r.key]);
+    more.append(el("summary", null, "More columns"));
+    const moreGrid = el("div", "column-grid");
+    for (const role of moreRoles) moreGrid.append(make(role));
+    more.append(moreGrid);
+    box.append(more);
+    if (p.date_order_needed || p.columns.date) {
+      const d = select("col-date-order", [["day_first", "Day first: 03/04/2026 is 3 April"], ["month_first", "Month first: 03/04/2026 is March 4"]], p.date_order);
+      d.addEventListener("change", () => { state.orderDateOrder = d.value; previewOrders(); });
+      const f = field("Dates like 03/04/2026", d, p.date_order_needed
+        ? "Your file doesn't show which comes first. Check a date in the table below."
+        : "Worked out from your file.");
+      f.classList.add("date-order");
+      box.append(f);
+    }
+    return box;
+  }
+
+  function changePill(o) {
+    if (o.change === "new") return el("span", "pill tone-done", "New");
+    if (o.change === "same") return el("span", "pill tone-off", "No change");
+    const pill = el("span", "pill tone-info", "Update");
+    pill.title = `Changes: ${o.changes.join(", ")}`;
+    const wrap = el("span", "order-change");
+    wrap.append(pill, el("span", "member-email", o.changes.join(", ")));
+    return wrap;
+  }
+
+  function customerCell(name, email, phone) {
+    const td = el("td");
+    td.append(el("span", null, name || "–"));
+    for (const line of [email, phone]) if (line) td.append(el("span", "member-email", line));
+    return td;
+  }
+
+  function trackingCell(courier, tracking) {
+    const td = el("td");
+    if (!courier && !tracking) { td.textContent = "–"; return td; }
+    if (courier) td.append(el("span", null, courier));
+    if (tracking) td.append(el("span", "member-email mono", tracking));
+    return td;
+  }
+
+  function statusCell(status, stage) {
+    const td = el("td");
+    td.append(el("span", `pill ${STAGE_TONE[stage] || "tone-off"}`, status || "–"));
+    return td;
+  }
+
+  function sampleTable(sample) {
+    const box = el("section", "import-sample");
+    box.append(el("h2", "import-h2", "How they'll be saved"),
+      el("p", "field-hint", "The first few new and updated orders, exactly as the assistant will see them."));
+    const table = el("table", "docs-table orders-table");
+    const hr = el("tr");
+    for (const h of ["Order", "Customer", "Items", "Total", "Status", "Date", "Courier"]) hr.append(el("th", null, h));
+    const head = el("thead");
+    head.append(hr);
+    const body = el("tbody");
+    for (const o of sample) {
+      const tr = el("tr");
+      const number = el("td");
+      const inner = el("div", "order-number");
+      inner.append(el("span", "mono", o.number), changePill(o));       // what importing does to this order
+      number.append(inner);
+      tr.append(number, customerCell(o.name, o.email, o.phone), el("td", "order-items", o.items || "–"),
+        el("td", "num", money(o.amount)), statusCell(o.status, o.stage), el("td", "doc-updated", shortDay(o.date)),
+        trackingCell(o.courier, o.tracking_number));
+      body.append(tr);
+    }
+    table.append(head, body);
+    const scroll = el("div", "table-wrap");
+    scroll.append(table);
+    box.append(scroll);
+    return box;
+  }
+
+  function problemList(p) {
+    const box = el("section", "words-box import-problems");
+    box.setAttribute("aria-label", "Orders that can't be imported");
+    box.append(boxHead("Can't be imported", p.skipped),
+      el("p", "field-hint", "Everything else is imported without these. Fix them in your file and import it again; orders already imported won't be doubled."));
+    const list = el("ul", "problem-list");
+    const shown = p.problems.slice(0, 12);
+    const line = (x) => {
+      const li = el("li");
+      li.append(el("span", "problem-where", `Row ${x.row}${x.order ? ` · order ${x.order}` : ""}`), el("span", null, x.message));
+      return li;
+    };
+    for (const x of shown) list.append(line(x));
+    box.append(list);
+    if (p.problems.length > shown.length || p.skipped > p.problems.length) {
+      const more = el("details", "built-in");
+      const rest = p.problems.slice(shown.length);
+      more.append(el("summary", null, `${plural(p.skipped - shown.length, "more")}`));
+      const ul = el("ul", "problem-list");
+      for (const x of rest) ul.append(line(x));
+      if (p.skipped > p.problems.length) ul.append(el("li", "field-hint", `...and ${numFmt.format(p.skipped - p.problems.length)} more.`));
+      more.append(ul);
+      box.append(more);
+    }
+    return box;
+  }
+
+  function orderListBox(data) {
+    const box = el("section", "words-box orders-list");
+    box.setAttribute("aria-label", "Your orders");
+    box.append(boxHead("Your orders", data.total));
+    const parts = STAGES.filter(([k]) => data.by_stage[k]).map(([k, name]) => `${numFmt.format(data.by_stage[k])} ${name.toLowerCase()}`);
+    box.append(el("p", "field-hint", `${plural(data.total, "order")} from ${plural(data.customers, "customer")}${parts.length ? `: ${parts.join(", ")}` : ""}.`));
+
+    const form = el("form", "search-row");
+    form.noValidate = true;
+    const q = input("order-q", data.query, { max: 100, placeholder: "Order number, name, email, phone or tracking number" });
+    q.setAttribute("aria-label", "Find an order");
+    const find = button("Find", "btn-quiet", null, "submit");
+    form.append(q, find);
+    if (data.query) form.append(button("Show all", "btn-quiet", () => { state.orderQuery = ""; go("orders"); }));
+    form.addEventListener("submit", (e) => { e.preventDefault(); state.orderQuery = q.value.trim(); go("orders"); });
+    box.append(form);
+
+    if (!data.orders.length) {
+      box.append(el("p", "words-empty", `No order matches \u201c${data.query}\u201d.`));
+      return box;
+    }
+    const table = el("table", "docs-table orders-table");
+    const hr = el("tr");
+    for (const h of ["Order", "Customer", "Items", "Total", "Status", "Date", "Courier"]) hr.append(el("th", null, h));
+    const head = el("thead");
+    head.append(hr);
+    const body = el("tbody");
+    for (const o of data.orders) {
+      const tr = el("tr");
+      tr.append(el("td", "mono", o.number), customerCell(o.customer, o.email, o.phone), el("td", "order-items", o.items || "–"),
+        el("td", "num", money(o.amount)), statusCell(o.status, o.stage), el("td", "doc-updated", shortDay(o.date)),
+        trackingCell(o.courier, o.tracking_number));
+      body.append(tr);
+    }
+    table.append(head, body);
+    const scroll = el("div", "table-wrap");
+    scroll.append(table);
+    box.append(scroll);
+    const shown = data.orders.length;
+    box.append(el("p", "words-foot field-hint", data.query
+      ? `${plural(data.matched, "match", "matches")}${data.matched > shown ? `; showing the newest ${shown}` : ""}.`
+      : (data.total > shown ? `Showing the newest ${shown} of ${numFmt.format(data.total)}. Search to find any order.` : "All your orders.")));
+    return box;
+  }
+
+  function importHistory(imports) {
+    const box = el("section", "words-box");
+    box.setAttribute("aria-label", "Recent imports");
+    box.append(boxHead("Recent imports", null));
+    const list = el("ul", "import-history");
+    for (const i of imports) {
+      const li = el("li");
+      const bits = [plural(i.orders_added, "new order"), plural(i.orders_updated, "update")];
+      if (i.customers_added) bits.push(plural(i.customers_added, "new customer"));
+      if (i.skipped) bits.push(`${numFmt.format(i.skipped)} skipped`);
+      li.append(el("strong", null, i.file_name), el("span", "field-hint", `${ago(i.created_at)}${i.created_by ? ` by ${i.created_by}` : ""} · ${bits.join(", ")}`));
+      list.append(li);
+    }
+    box.append(list);
     return box;
   }
 

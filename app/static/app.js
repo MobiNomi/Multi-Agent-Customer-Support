@@ -329,7 +329,7 @@
       Object.assign(input, attrs);
       return [l, input];
     };
-    const [orderLabel, order] = field("order", "Order number", { type: "text", placeholder: "ORD-2001", autocomplete: "off",
+    const [orderLabel, order] = field("order", "Order number", { type: "text", placeholder: "#1001", autocomplete: "off",
                                                                  spellcheck: false, maxLength: 40, autocapitalize: "characters" });
     const [emailLabel, email] = field("email", "Email you ordered with", { type: "email", autocomplete: "email",
                                                                          spellcheck: false, maxLength: 254 });

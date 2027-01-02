@@ -82,10 +82,11 @@ Main features:
 | Loop protection | Agents get a limited number of tool rounds per message and can't repeat identical calls. |
 | Customer words | Owners tell the assistant which of their customers' words mean the same as their documents' words (*car, gari* → *vehicle*; *paise wapas* → *refund*), and see every customer search that found nothing, with one click to fix it. The AI also searches again with other words when a search finds nothing. |
 | Sign-in for shoppers | Guests chat without an account, from the documents only: every account tool is refused in code, not by the prompt. Customers sign in with an order number and a 6-digit emailed code (10 minutes, 5 tries, at most 3 an hour, stored as a keyed hash). The answer never reveals whether an order and email matched. |
+| Order import | Owners upload their orders as CSV or Excel, from Shopify, WooCommerce or their own sheet. The columns are matched from the headings, a check shows what will be added, updated or skipped before anything is saved, and uploading again updates orders instead of doubling them. The assistant then answers "where is my order?" with the status, courier and tracking number, and customers sign in with their shop's order number. |
 | Owner dashboard | Every customer message is recorded with how it ended (answered, couldn't answer, handed to a person, blocked). Owners see the share answered by the assistant against the period before, questions per day, ratings, refunds and safety checks, and a list of replies to fix with the chat behind each. A weekly summary email goes to the owners. |
 | Measured retrieval | A set of 38 customer questions scores the search quality, and a test fails if it gets worse. |
 | SQLite or Postgres | SQLite out of the box; set `DATABASE_URL` to Postgres and both the business data and the conversations move there. The whole test suite also runs on Postgres. |
-| Offline tests | 397 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
+| Offline tests | 418 tests run with a fake model, including 31 red-team attack messages and business-isolation checks: no API key, no network, about 35 seconds. |
 
 ---
 
@@ -147,6 +148,7 @@ When the router decides the customer wants a person, steps 3 to 5 are replaced b
 | Database | SQLAlchemy 2.0: SQLite by default, or Postgres (`psycopg` 3) |
 | Memory | LangGraph checkpointer: SQLite (`langgraph-checkpoint-sqlite`) or Postgres (`langgraph-checkpoint-postgres`) |
 | Retrieval | Heading-aware chunking + BM25 keyword ranking with stemming (`snowballstemmer`) and query synonyms |
+| Files | `pdfplumber` and `python-docx` (help documents), `openpyxl` (Excel order files) |
 | Frontend | Plain HTML, CSS and JavaScript, no build step |
 | Testing | pytest, FastAPI TestClient, a scripted fake LLM |
 | Deployment | Docker + docker-compose |
@@ -365,10 +367,11 @@ Open http://127.0.0.1:8000/setup. In demo mode, sign in as either owner (passwor
 
 | Section | What the owner does |
 |---|---|
-| **Overview** | A checklist: describe the business, add documents, invite the team, and the help page link to copy and share. It says when replies need looking at. |
+| **Overview** | A checklist: describe the business, add documents, import orders, invite the team, and the help page link to copy and share. It says when replies need looking at. |
 | **Dashboard** | How the assistant is doing, for the last 7, 30 or 90 days. See [The dashboard](#the-dashboard). |
 | **Business profile** | Business name, the assistant's name, what you sell, tone (friendly, formal or brief), greeting, support email, currency. The assistant uses changes from the next message. **How customers start chatting**: turn guest chat and sign-in with an order number on or off (password sign-in always works). |
 | **Help documents** | Add a document (typed or pasted), or upload **PDF, Word (.docx)**, `.md` or `.txt` files (several at once); edit and delete them. PDF and Word files open in a preview first, so the owner checks the text before adding it (see [Uploading PDF and Word files](#uploading-pdf-and-word-files)). Each shows its word count, who last changed it and when, and a warning once it's 90 days old. **Test a question** shows which sections the assistant would read for a customer's question, without calling the AI, so owners can find gaps before customers do. It also shows the words it added and the question's words the documents never use, each with a fix button. |
+| **Orders** | Import orders and customers from a CSV or Excel file, check what will change first, then find any order by number, name, email, phone or tracking number. See [Importing orders](#importing-orders). |
 | **Customer words** | Word rules (*when customers say car, gari or automobile, also search for vehicle*), and the searches customers' questions led to that found nothing in the documents. Click a word in a missed search to add a rule; the search leaves the list once it finds something. The menu shows how many are waiting. See [When customers use different words](#when-customers-use-different-words). |
 | **Team** | Invite a support agent or owner by email, change roles, remove or restore access. A removed member is signed out at once. An owner can't remove or demote themselves, and every business keeps at least one active owner. |
 
@@ -404,9 +407,39 @@ Every customer message is recorded with how it ended:
 
 Counting starts with version 2.6: chats from before aren't in the numbers.
 
+### Importing orders
+
+![Checking an orders file before importing it](docs/setup-orders-check.png)
+
+Without its orders, the assistant can only answer from documents: "where is my order?" and signing in with an order number need the shop's real orders. In **Setup > Orders** the owner uploads them:
+
+1. **Choose a file**: a CSV or Excel (`.xlsx`) file, exported from Shopify or WooCommerce or kept by hand. One row per order, or one row per item (Shopify's export: rows with the same order number become one order, with its items listed). A title row above the headings, a `;` between columns, and Excel's Windows encoding are all fine. **Download a sample file** shows the columns.
+2. **Check it.** The columns are matched from the headings however they're written (*Order #*, *CN number*, *Mobile*, *Total (Rs)*, Shopify's *Name* and *Lineitem name*), and the owner can change any match. The check shows how many orders are new, will be updated or are already up to date, how many customers are new, the first orders exactly as they'll be saved, and every row that can't be imported and why. When dates like `03/04/2026` could be either, the owner says whether the day or the month comes first. Nothing is saved yet.
+3. **Import.** Everything is saved in one go: either the whole file is imported, or nothing is.
+
+| Column | Needed? | Read as |
+|---|---|---|
+| Order number | Always | As on the receipt: `#1001`, `1001` and `ord-1001` are the same number. Unique within the business, so two shops can both have order 1001 |
+| Email or phone | For new orders | Finds the customer, or creates one. Phones become `+923001234567` (`0300-1234567`, `+92 300...`, and Excel's `3001234567` without its 0). |
+| Order total | For new orders | `Rs. 4,500`, `4500/-`, `1,00,000`, `$149.00`, `149,50` |
+| Status | No, but the assistant needs it | Kept in the shop's own words (*Dispatched*, *Out for delivery*, *RTO*). The app knows what common words mean, so only orders that haven't been sent yet can be cancelled in the chat, and words it doesn't know are listed in the check |
+| Date, customer name, items, courier, tracking number, payment | No | Shown to the customer by the assistant, and in the list |
+
+**Uploading again** updates the orders already there. Empty cells never wipe what's saved, so a file with just *Order #, Status, Tracking number* is a fine daily update, and the same file twice changes nothing. Rules that protect customers:
+
+- Nothing moves between customers. If the file gives an order a different email than the customer it's saved for, that order is skipped and listed.
+- Rows with a team member's email are skipped: orders never attach to staff accounts.
+- An order the customer cancelled in the chat stays cancelled, whatever a later file says (the check reminds the owner to cancel it in the shop too).
+- Existing customers' names and emails are never changed. Only a missing phone is filled in, or the email of a customer first imported with only a phone.
+- New customers get no password. They sign in with an order number and the emailed code, or set a password with **Forgot password**. Customers with only a phone number are saved (staff see their orders), but they can't sign in to the chat yet, because sign-in codes go by email; the check says how many.
+
+Limits: 5 MB and 20,000 rows per file (split bigger files), 60 checks or imports per business per 10 minutes, and one import at a time per business. An `.xlsx` file that would unpack to more than 80 MB is refused before it's opened. Old `.xls` files need saving as `.xlsx` or CSV first. **Recent imports** lists who imported which file and what it changed.
+
+![The orders list after importing](docs/setup-orders.png)
+
 ### Upgrading an older database
 
-When the app starts on a database from before businesses existed, it adds the new columns, creates the **AcmeCloud** business, assigns every existing row to it, and imports the documents in `knowledge/` into it. In demo mode it also makes Hina AcmeCloud's owner and adds the Neel Threads demo store. Existing conversations, tickets and refund requests carry on as before. New tables (such as the word rules in v2.5) are created on start; in demo mode, Neel Threads gets its example word rules once, when that table first appears.
+When the app starts on a database from before businesses existed, it adds the new columns, creates the **AcmeCloud** business, assigns every existing row to it, and imports the documents in `knowledge/` into it. In demo mode it also makes Hina AcmeCloud's owner and adds the Neel Threads demo store. Existing conversations, tickets and refund requests carry on as before. New tables (such as the word rules in v2.5) are created on start; in demo mode, Neel Threads gets its example word rules once, when that table first appears. From v2.8, orders have a number per business: orders saved before keep their ID as their number (`ORD-1034`), so nothing a customer already has changes.
 
 ---
 
@@ -614,6 +647,9 @@ Setup panel (owners only, using the staff session):
 | `GET` | `/api/v1/setup/dashboard/replies/{turn_id}/chat` | The whole chat behind a reply, with the reply marked |
 | `PUT` | `/api/v1/setup/dashboard/weekly-email` | Weekly summary email on or off (`{"on": true}`) |
 | `POST` | `/api/v1/setup/dashboard/weekly-email/send` | Email this week's summary to yourself now (3 an hour) |
+| `POST` | `/api/v1/setup/orders/preview?filename=` | Check an orders file (CSV or `.xlsx`, sent as the request body) without saving: the column match, counts, the first orders as they'd be saved, rows that can't be imported, and notes. Add `columns={"number": "Order #", ...}` (JSON) to change the match and `date_order=day_first` or `month_first` |
+| `POST` | `/api/v1/setup/orders/import?filename=` | Import the same file with the same `columns`: all of it or nothing (`409` while another import of the business runs) |
+| `GET` | `/api/v1/setup/orders?q=` | Orders (the newest 50, or those matching an order number, name, email, phone or tracking number), counts by status, and the last 5 imports |
 | `POST` | `/api/v1/setup/verification-email` | Send the "confirm your email" link again (3 an hour) |
 | `GET` / `POST` | `/api/v1/setup/team` | List the team / invite a member (`{"name", "email", "role"}`; returns `invite_link`) |
 | `POST` | `/api/v1/setup/team/{id}/invite-link` | A new invite link for someone who hasn't joined (the old one stops working) |
@@ -790,7 +826,7 @@ updated: 2026-11-01
 
 | Account | Sign-in | Order | Notes |
 |---|---|---|---|
-| `CUS-2001` Fatima Noor | `fatima@example.com` / `demo1234` | `ORD-2001` (Rs 4,500, cash on delivery, Processing), `ORD-2002` (Rs 3,200, paid by card `TXN-7001`, Delivered) | Sign in on `/b/neel-threads` |
+| `CUS-2001` Fatima Noor | `fatima@example.com` / `demo1234` | `ORD-2001` (Rs 4,500, 2 embroidered kurtas, cash on delivery, Processing), `ORD-2002` (Rs 3,200, lawn suit and dupatta, paid by card `TXN-7001`, Delivered by TCS, tracking `770123456789`) | Sign in on `/b/neel-threads` |
 | `STF-1002` Usman Tariq (owner) | `owner@neelthreads.example` / `demo1234` | | The store's owner: sees only its requests and tickets |
 
 All company information, people and domains (`.example`) are invented.
@@ -821,6 +857,8 @@ All company information, people and domains (`.example`) are invented.
 | At `/b/neel-threads`, press **Ask a question**, then ask "Where is my order ORD-2001?" | As a guest it can't look, and offers **Verify with your order number**. Type `ORD-2001` and `fatima@example.com`, take the code from `/dev/outbox`, and the question is answered as Fatima |
 | As a guest: "I want to talk to a person" | No ticket: it asks you to verify first, so the team has a customer to answer |
 | Rate a reply with the thumbs under it *(Fatima)*, then sign in to `/setup` as Usman | **Dashboard** counts it; a thumbs-down with a note appears under **Replies to look at**, with **Open chat** |
+| Where is my order ORD-2002? *(Fatima)* | Delivered, with the courier (TCS) and the tracking number |
+| Sign in to `/setup` as Usman, open **Orders**, **Download a sample file** and import it | The check shows 4 new orders and 3 new customers; after importing, sign in at `/b/neel-threads` with order `1002` and `bilal@example.com` (the code is in `/dev/outbox`) and ask "Where is my order 1002?" |
 | kapray kab pohanchein ge *(Fatima)* | Finds nothing. Then sign in to `/setup` as Usman: **Customer words** shows the search; click *pohanchein*, change it to *kab pohanchein*, type *delivery times*, Save, and ask again |
 
 ---
@@ -1063,6 +1101,8 @@ app/
 │   ├── service.py          businesses: profiles, sign-up, link names, currency formatting
 │   ├── knowledge.py        each business's documents and its own search index
 │   ├── words.py            word rules (car, gari -> vehicle) and searches that found nothing
+│   ├── orders.py           order numbers per business, what each status means, the orders list
+│   ├── order_import.py     importing orders from CSV or Excel: column matching, the check, the import
 │   ├── insights.py         the dashboard: each reply's outcome, ratings, numbers, weekly email
 │   ├── extract.py          reads the text out of uploaded PDF, Word and text files, for the preview
 │   └── team.py             adding, promoting and removing team members
@@ -1133,7 +1173,8 @@ Current limitations:
 - **Emails are plain text.** There are no HTML templates or delivery tracking (bounces, opens) yet. Emails are sent once, in the background; a failed one is logged, not retried.
 - **Scanned PDFs can't be read.** Uploads read the text inside PDF and Word files, not text in pictures (no OCR yet), and Urdu text in PDFs often comes out jumbled; Word files keep it. There's no import from a website yet.
 - **No plans or billing for businesses.** Anyone can create a business (rate-limited, and it stays closed until the owner confirms their email); there's no paid plan or usage limit per business.
-- **No store connection yet.** Orders and payments are in this app's database; there's no Shopify or WooCommerce sync.
+- **Orders come in by file.** Owners upload a CSV or Excel export; there's no live Shopify or WooCommerce sync yet, so statuses are as fresh as the last upload. Imported orders carry no payment records, so refunds on them go to the team as tickets rather than refund cards.
+- **Customers with only a phone can't sign in to the chat.** Sign-in codes go by email; their orders are saved and staff see them.
 - **Email changes aren't verified.** The new address gets no confirmation email before it becomes the sign-in email.
 - **Groq's free tier is small.** It allows about 8,000 tokens a minute, roughly two to four chat messages. When it runs out, customers get a polite "try again in a minute" (status `503`), not an error page. Busy businesses need Groq's paid tier.
 - **Payments are simulated.** Approving a refund marks the payment `Refunded` in the database; no payment provider is called.
@@ -1156,9 +1197,10 @@ Planned:
 - [x] PDF and Word document upload, with a preview to check the text first
 - [x] Customer words: per-business word rules, a second search with other words, and the list of searches that found nothing
 - [x] Guest chat, and customer sign-in with an order number plus a one-time code by email
+- [x] Order import from CSV and Excel (Shopify, WooCommerce or any sheet), with a check before saving
 - [ ] An embeddable chat box for the business's own website
 - [ ] Sign-in codes by SMS or WhatsApp (needs a paid provider)
-- [ ] Shopify and WooCommerce connection
+- [ ] Live Shopify and WooCommerce sync
 - [ ] Notifications (email or push) for staff and customers, and live takeover of a chat by staff
 - [x] Owner dashboard: reply outcomes, ratings, questions the bot couldn't answer, weekly summary email
 - [ ] Streaming replies

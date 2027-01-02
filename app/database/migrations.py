@@ -33,13 +33,24 @@ NEW_COLUMNS = {
         "locked_until": "TIMESTAMP",
         "last_login_at": "TIMESTAMP",
         "token_version": "INTEGER NOT NULL DEFAULT 0",
+        "phone": "VARCHAR",              # order import (v2.8)
     },
     "tickets": {                         # staff console (v1.8)
         "thread_id": "VARCHAR",
         "closed_at": "TIMESTAMP",
         "business_id": "VARCHAR",
     },
-    **{table: {"business_id": "VARCHAR"} for table in CUSTOMER_OWNED if table != "tickets"},
+    **{table: {"business_id": "VARCHAR"} for table in CUSTOMER_OWNED if table not in ("tickets", "orders")},
+    "orders": {                          # businesses (v2.0), order import (v2.8)
+        "business_id": "VARCHAR",
+        "number": "VARCHAR",
+        "items": "VARCHAR",
+        "courier": "VARCHAR",
+        "tracking_number": "VARCHAR",
+        "payment_status": "VARCHAR",
+        "updated_at": "TIMESTAMP",
+        "import_id": "INTEGER",
+    },
     "businesses": {                      # owner email confirmation (v2.1), weekly summary email (v2.6), visitor sign-in (v2.7)
         "verified_at": "TIMESTAMP",
         "weekly_email": "BOOLEAN NOT NULL DEFAULT TRUE",
@@ -86,6 +97,14 @@ def ensure_schema(engine: Engine) -> List[str]:
     if "tickets" in tables:
         with engine.begin() as conn:
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tickets_thread_id ON tickets (thread_id)"))
+    if "orders" in tables:
+        with engine.begin() as conn:   # orders from before v2.8 are known by their ID (ORD-1034)
+            conn.execute(text("UPDATE orders SET number = id WHERE number IS NULL"))
+            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_orders_business_number "
+                              "ON orders (business_id, number)"))
+    if "customers" in tables:
+        with engine.begin() as conn:
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_customers_business_phone ON customers (business_id, phone)"))
     with engine.begin() as conn:   # same names create_all gives them, so new databases aren't indexed twice
         for table in ("customers", *CUSTOMER_OWNED):
             if table in tables:
